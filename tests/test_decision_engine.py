@@ -68,7 +68,7 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertTrue(noul.verdict)
 
     def test_bullish_breakout_returns_buy_packet(self):
-        engine = NepseDecisionEngine(min_volume=5000)
+        engine = NepseDecisionEngine(min_volume=5000, auto_load_ml=False)
         df = _make_sample_df(60, trend="bullish_breakout")
         pkt = engine.evaluate("SHIVM", df)
 
@@ -82,13 +82,13 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(pkt.to_dict()["symbol"], "SHIVM")
 
     def test_overbought_climax_returns_sell_packet(self):
-        engine = NepseDecisionEngine(min_volume=5000)
+        engine = NepseDecisionEngine(min_volume=5000, auto_load_ml=False)
         df = _make_sample_df(60, trend="overbought_sell")
         pkt = engine.evaluate("OVERB", df)
         self.assertEqual(pkt.action.selected, "SELL")
 
     def test_low_liquidity_blocked_by_risk_gate(self):
-        engine = NepseDecisionEngine(min_volume=5000)
+        engine = NepseDecisionEngine(min_volume=5000, auto_load_ml=False)
         df = _make_sample_df(60, trend="illiquid")
         pkt = engine.evaluate("ILLIQ", df)
 

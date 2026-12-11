@@ -121,8 +121,8 @@ echo Applying update...
 timeout /t 2 /nobreak > nul
 
 REM Remove stale _internal binaries to prevent mixed DLL/PYD import errors
-if exist "{app_dir}\_internal" (
-    rmdir /S /Q "{app_dir}\_internal"
+if exist "{app_dir}\\_internal" (
+    rmdir /S /Q "{app_dir}\\_internal"
     timeout /t 1 /nobreak > nul
 )
 

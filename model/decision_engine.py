@@ -147,8 +147,11 @@ def extract_chart_features(
     if df is None or df.empty:
         return {}
 
-    if "rsi_14" not in df.columns or "vol_zscore" not in df.columns or "sma_20" not in df.columns:
+    if "rsi_14" not in df.columns or "vol_zscore" not in df.columns:
         df = NepseTechnicalEngine.enrich_dataframe(df)
+    if "sma_20" not in df.columns:
+        df = df.copy()
+        df["sma_20"] = df["close"].rolling(20, min_periods=5).mean()
 
     last = df.iloc[-1]
     close = float(last["close"])
@@ -334,12 +337,21 @@ class NepseDecisionEngine:
         min_volume: int = MIN_LIQUIDITY_VOLUME,
         min_bars: int = 20,
         ml_predictor: Optional[Callable[[Dict[str, float]], Dict[str, float]]] = None,
+        auto_load_ml: bool = True,
         ollama_judge: Optional[OllamaChartJudge] = None,
         ollama_weight: float = 0.25,
     ):
         self.min_volume = min_volume
         self.min_bars = min_bars
         self.ml_predictor = ml_predictor
+        if self.ml_predictor is None and auto_load_ml:
+            try:
+                from .probabilistic_model import CalibratedNepseModel
+                loaded = CalibratedNepseModel.load()
+                if loaded is not None:
+                    self.ml_predictor = loaded.predict_proba
+            except Exception:
+                pass
         self.ollama_judge = ollama_judge
         self.ollama_weight = max(0.0, min(0.5, float(ollama_weight)))
 
