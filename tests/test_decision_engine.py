@@ -104,5 +104,30 @@ class TestDecisionEngine(unittest.TestCase):
             self.assertFalse(np.isnan(v), f"Feature {k} is NaN")
 
 
+
+    def test_controller_evaluate_decision_and_ollama_fallback(self):
+        import tempfile
+        from pathlib import Path
+        from controller.controller import AppController
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctrl = AppController(db_path=Path(tmpdir) / "test_nepse.db")
+            watchlist = ctrl.get_watchlist()
+            self.assertTrue(len(watchlist) > 0)
+            sym = watchlist[0]
+
+            pkt = ctrl.evaluate_decision(sym, use_ollama=False)
+            self.assertEqual(pkt.symbol, sym)
+            self.assertIn(pkt.action.selected, ("BUY", "HOLD", "SELL"))
+            self.assertAlmostEqual(sum(pkt.action.probabilities.values()), 1.0, places=3)
+
+            # Force Ollama endpoint to unreachable port to verify graceful fallback
+            ctrl.decision_engine.ollama_judge.base_url = "http://127.0.0.1:1"
+            pkt_fallback = ctrl.evaluate_decision(sym, use_ollama=True)
+            self.assertEqual(pkt_fallback.symbol, sym)
+            self.assertIn(pkt_fallback.action.selected, ("BUY", "HOLD", "SELL"))
+            self.assertNotIn("ollama", pkt_fallback.backend)
+
+
 if __name__ == "__main__":
     unittest.main()

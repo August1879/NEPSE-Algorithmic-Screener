@@ -10,6 +10,7 @@ from config import DB_PATH, DEFAULT_WATCHLIST
 from model.database import DatabaseManager
 from model.engine import NepseTechnicalEngine
 from model.screener import NepseScreener
+from model.decision_engine import NepseDecisionEngine, OllamaChartJudge, DecisionPacket
 from model.ingestion import NepseDataIngestion, NepseMarketCalendar
 from model.full_market_scraper import FullMarketScraper, ALL_KNOWN_NEPSE_SYMBOLS
 from .worker import ScreenerWorker, NepseMarketScheduler
@@ -22,6 +23,9 @@ class AppController:
         self.db = DatabaseManager(db_path)
         self.ingestion = NepseDataIngestion()
         self.screener = NepseScreener()
+        self.decision_engine = NepseDecisionEngine(
+            ollama_judge=OllamaChartJudge(model="qwen3.5:8b")
+        )
         self.calendar = NepseMarketCalendar()
         self.full_market_scraper = FullMarketScraper(self.db)
         self.worker: Optional[ScreenerWorker] = None
@@ -211,3 +215,39 @@ class AppController:
         scraper = NepseNewsScraper(self.db)
         count = scraper.scrape_and_save_all_news()
         return count, f"Collected and saved {count} news articles."
+
+    def is_ollama_available(self) -> bool:
+        """Checks if a local Ollama server is reachable for Qwen 3.5 judgment."""
+        judge = getattr(self.decision_engine, "ollama_judge", None)
+        return bool(judge and judge.is_available())
+
+    def evaluate_decision(self, symbol: str, use_ollama: bool = False) -> DecisionPacket:
+        """
+        Runs the Jev-style probabilistic decision engine on a symbol's chart
+        history, market psychology, and recent NEPSE news headlines.
+        """
+        df = self.get_historical_data(symbol)
+        psychology = None
+        try:
+            psy_df = self.db.get_market_psychology(limit=1)
+            if psy_df is not None and not psy_df.empty:
+                psychology = psy_df.iloc[0].to_dict()
+        except Exception:
+            psychology = None
+
+        headlines = []
+        if use_ollama:
+            try:
+                news_df = self.db.get_recent_news(limit=5)
+                if news_df is not None and not news_df.empty and "title" in news_df.columns:
+                    headlines = [str(t) for t in news_df["title"].dropna().tolist()[:5]]
+            except Exception:
+                headlines = []
+
+        return self.decision_engine.evaluate(
+            symbol,
+            df,
+            psychology=psychology,
+            headlines=headlines,
+            use_ollama=use_ollama,
+        )

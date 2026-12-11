@@ -43,13 +43,32 @@ try:
         QLineEdit, QHeaderView, QProgressBar, QTextEdit, QStatusBar, QComboBox,
         QCheckBox, QTabWidget, QGroupBox, QFrame
     )
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QBrush
     PYQT_GUI_AVAILABLE = True
 except ImportError:
     PYQT_GUI_AVAILABLE = False
     QMainWindow = object
     QWidget = object
+
+
+
+if PYQT_GUI_AVAILABLE:
+    class OllamaDecisionWorker(QThread):
+        decision_ready = pyqtSignal(object)
+        error_occurred = pyqtSignal(str)
+
+        def __init__(self, controller, symbol: str):
+            super().__init__()
+            self.controller = controller
+            self.symbol = symbol
+
+        def run(self):
+            try:
+                pkt = self.controller.evaluate_decision(self.symbol, use_ollama=True)
+                self.decision_ready.emit(pkt)
+            except Exception as e:
+                self.error_occurred.emit(str(e))
 
 
 class NepseScreenerMainWindow(QMainWindow):
@@ -62,6 +81,7 @@ class NepseScreenerMainWindow(QMainWindow):
         self.selected_symbol: Optional[str] = None
         self.current_filter = "All Listed Stocks"
         self.web_view = None
+        self._ollama_worker = None
         self._init_ui()
 
         # Timer for updating live NPT clock & market status
@@ -273,6 +293,44 @@ class NepseScreenerMainWindow(QMainWindow):
         self.browser_btn.clicked.connect(self._handle_open_tradingview)
         chart_bar.addWidget(self.browser_btn)
         right_col.addLayout(chart_bar)
+
+        # Jev-Style Probabilistic Decision Bar (updates instantly on stock click)
+        self.decision_card = QFrame()
+        self.decision_card.setStyleSheet(
+            "QFrame { background-color: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 6px; }"
+        )
+        dec_lay = QHBoxLayout(self.decision_card)
+        dec_lay.setContentsMargins(10, 6, 10, 6)
+        dec_lay.setSpacing(12)
+
+        self.decision_badge = QLabel("HOLD")
+        self.decision_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.decision_badge.setFixedWidth(74)
+        self.decision_badge.setStyleSheet(
+            "background-color: #21262d; color: #e6edf3; font-weight: bold; font-size: 13px; border-radius: 5px; padding: 4px;"
+        )
+        dec_lay.addWidget(self.decision_badge)
+
+        prob_col = QVBoxLayout()
+        prob_col.setSpacing(2)
+        self.decision_probs_lbl = QLabel("BUY --%  |  HOLD --%  |  SELL --%")
+        self.decision_probs_lbl.setStyleSheet("color: #e6edf3; font-weight: bold; font-size: 12px; border: none;")
+        self.decision_meta_lbl = QLabel("Select a ticker to compute calibrated NEPSE probabilities")
+        self.decision_meta_lbl.setStyleSheet("color: #8b949e; font-size: 11px; border: none;")
+        prob_col.addWidget(self.decision_probs_lbl)
+        prob_col.addWidget(self.decision_meta_lbl)
+        dec_lay.addLayout(prob_col, stretch=1)
+
+        self.ollama_btn = QPushButton("Ask Qwen 3.5 (Ollama)")
+        self.ollama_btn.setToolTip("Blend local Ollama qwen3.5:8b judgment with calibrated NEPSE probabilities")
+        self.ollama_btn.setStyleSheet(
+            "QPushButton { background-color: #1f3a5f; color: #79c0ff; border: 1px solid #388bfd; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #264d80; }"
+            "QPushButton:disabled { background-color: #21262d; color: #6e7681; border-color: #30363d; }"
+        )
+        self.ollama_btn.clicked.connect(self._handle_ask_ollama)
+        dec_lay.addWidget(self.ollama_btn)
+        right_col.addWidget(self.decision_card)
 
         self.chart_stack = QStackedWidget()
         self.canvas = ChartCanvas(self, width=8, height=7)
@@ -789,6 +847,7 @@ class NepseScreenerMainWindow(QMainWindow):
             df = self.controller.get_historical_data(symbol)
 
         self.chart_title_label.setText(f"{symbol} — Quantitative Technical Analysis")
+        self._update_decision_banner(symbol)
 
         mode = self.chart_mode_combo.currentText()
         if "TradingView" in mode:
@@ -809,6 +868,82 @@ class NepseScreenerMainWindow(QMainWindow):
 
         self.canvas.plot_stock(symbol, df)
         self.chart_stack.setCurrentWidget(self.canvas)
+
+    def _apply_decision_packet(self, pkt):
+        if pkt is None:
+            return
+        action = pkt.action.selected
+        probs = pkt.action.probabilities
+        colors = {
+            "BUY": ("#0d3b26", "#00e676"),
+            "SELL": ("#4a161b", "#ff5252"),
+            "HOLD": ("#3a2e0f", "#ffd54f"),
+        }
+        bg, fg = colors.get(action, ("#21262d", "#e6edf3"))
+        self.decision_badge.setText(action)
+        self.decision_badge.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; font-weight: bold; font-size: 13px; border: 1px solid {fg}; border-radius: 5px; padding: 4px;"
+        )
+        self.decision_probs_lbl.setText(
+            f"BUY {probs.get('BUY', 0)*100:.1f}%   |   HOLD {probs.get('HOLD', 0)*100:.1f}%   |   SELL {probs.get('SELL', 0)*100:.1f}%"
+        )
+        score = pkt.setup_quality
+        if pkt.risk_gate.passed:
+            nouls_txt = ""
+            if pkt.nouls:
+                tr_p = pkt.nouls.get("trend_aligned")
+                bk_p = pkt.nouls.get("breakout_valid")
+                if tr_p and bk_p:
+                    nouls_txt = f"  •  Trend {tr_p.probability*100:.0f}%  •  Breakout {bk_p.probability*100:.0f}%"
+            self.decision_meta_lbl.setText(
+                f"Score: {score.score:.2f}/5 ({score.rubric_label})  •  Engine: {pkt.backend}{nouls_txt}"
+            )
+        else:
+            reasons = "; ".join(pkt.risk_gate.reasons)
+            self.decision_meta_lbl.setText(f"Risk Gate Blocked -> HOLD ({reasons})")
+
+    def _update_decision_banner(self, symbol: str):
+        try:
+            pkt = self.controller.evaluate_decision(symbol, use_ollama=False)
+            self._apply_decision_packet(pkt)
+        except Exception as e:
+            logger.warning("Decision banner update failed for %s: %s", symbol, e)
+
+    def _handle_ask_ollama(self):
+        if not self.selected_symbol:
+            self.status_bar.showMessage("Select a stock first to run Qwen 3.5 AI Judge.", 4000)
+            return
+        sym = self.selected_symbol
+        self.ollama_btn.setEnabled(False)
+        self.ollama_btn.setText("Analyzing...")
+        self.status_bar.showMessage(f"Querying local Ollama (qwen3.5:8b) for {sym}...", 5000)
+
+        self._ollama_worker = OllamaDecisionWorker(self.controller, sym)
+        self._ollama_worker.decision_ready.connect(self._on_ollama_decision_ready)
+        self._ollama_worker.error_occurred.connect(self._on_ollama_decision_error)
+        self._ollama_worker.start()
+
+    def _on_ollama_decision_ready(self, pkt):
+        self.ollama_btn.setEnabled(True)
+        self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
+        if self.selected_symbol and pkt and pkt.symbol != self.selected_symbol:
+            return
+        self._apply_decision_packet(pkt)
+        if pkt and "ollama" in pkt.backend:
+            rationale = getattr(pkt, "ollama_rationale", "") or ""
+            if rationale:
+                self.decision_meta_lbl.setToolTip(f"Qwen 3.5 rationale: {rationale}")
+                short_r = (rationale[:85] + "...") if len(rationale) > 88 else rationale
+                self.status_bar.showMessage(f"Qwen 3.5 ({pkt.symbol}): {short_r}", 8000)
+            else:
+                self.status_bar.showMessage(f"Blended Qwen 3.5 (Ollama) decision for {pkt.symbol}.", 5000)
+        else:
+            self.status_bar.showMessage("Ollama not reachable at localhost:11434 — showing local calibrated probabilities.", 6000)
+
+    def _on_ollama_decision_error(self, err: str):
+        self.ollama_btn.setEnabled(True)
+        self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
+        self.status_bar.showMessage(f"Ollama judge error: {err}", 5000)
 
     def _populate_psychology_tab(self):
         """Populates Market Psychology & Breadth cards and historical table."""
