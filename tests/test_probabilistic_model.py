@@ -72,5 +72,56 @@ class TestCalibratedNepseModel(unittest.TestCase):
         self.assertAlmostEqual(sum(pkt.action.probabilities.values()), 1.0, places=4)
 
 
+
+    def test_decision_ledger_logging_and_outcome_resolution(self):
+        from model.database import DatabaseManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = DatabaseManager(Path(tmpdir) / "ledger_test.db")
+            dates = pd.bdate_range("2026-01-01", periods=10)
+            # Rally > +4% within 5 bars -> BUY outcome
+            closes = [100.0, 101.0, 103.0, 106.0, 107.0, 108.0, 109.0, 110.0, 111.0, 112.0]
+            df = pd.DataFrame({
+                "date": [d.strftime("%Y-%m-%d") for d in dates],
+                "open": closes,
+                "high": [c + 1.0 for c in closes],
+                "low": [c - 0.5 for c in closes],
+                "close": closes,
+                "volume": [15000] * len(closes),
+                "turnover": [c * 15000 for c in closes],
+            })
+            db.register_tickers(["NABIL"])
+            db.upsert_eod_data("NABIL", df)
+
+            db.log_decision(
+                symbol="NABIL",
+                decision_date=df["date"].iloc[0],
+                action="BUY",
+                prob_buy=0.70,
+                prob_hold=0.20,
+                prob_sell=0.10,
+                setup_score=4.2,
+                backend="ml_calibrated+ollama(qwen3.5:8b)",
+                entry_close=100.0,
+                risk_gate_passed=True,
+                ollama_rationale="Strong breakout volume",
+            )
+
+            stats = db.resolve_decision_outcomes(horizon_days=5, up_threshold=0.04, down_threshold=-0.04)
+            self.assertEqual(stats["total_logged"], 1)
+            self.assertEqual(stats["resolved_count"], 1)
+            self.assertEqual(stats["newly_resolved"], 1)
+            self.assertEqual(stats["hit_rate"], 1.0)
+            self.assertLess(stats["brier_score"], 0.20)
+
+    def test_ollama_model_tag_auto_resolution(self):
+        from model.decision_engine import OllamaChartJudge
+
+        judge = OllamaChartJudge(model="qwen3.5:8b")
+        self.assertEqual(judge.resolve_model(["llama3.2:latest", "qwen3.5:8b"]), "qwen3.5:8b")
+        self.assertEqual(judge.resolve_model(["llama3.2:latest", "qwen3.5:latest"]), "qwen3.5:latest")
+        self.assertEqual(judge.resolve_model(["qwen3:8b", "mistral:latest"]), "qwen3:8b")
+
+
 if __name__ == "__main__":
     unittest.main()

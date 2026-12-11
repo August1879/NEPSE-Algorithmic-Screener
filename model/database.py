@@ -147,6 +147,33 @@ class DatabaseManager:
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_news_date ON daily_news(date);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_news_url ON daily_news(url);")
+
+            # Jev-Style Probabilistic Decision Ledger (Step 4)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS decision_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    decision_date TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    action TEXT NOT NULL,
+                    prob_buy REAL NOT NULL,
+                    prob_hold REAL NOT NULL,
+                    prob_sell REAL NOT NULL,
+                    setup_score REAL,
+                    backend TEXT,
+                    entry_close REAL,
+                    risk_gate_passed INTEGER DEFAULT 1,
+                    ollama_rationale TEXT,
+                    outcome_5d_return REAL,
+                    outcome_label TEXT,
+                    resolved_at TIMESTAMP,
+                    UNIQUE(symbol, decision_date, backend)
+                );
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_decision_ledger_sym_date ON decision_ledger(symbol, decision_date);"
+            )
+
             conn.commit()
 
     def register_tickers(self, symbols: List[str]):
@@ -436,3 +463,155 @@ class DatabaseManager:
             else:
                 query = f"SELECT * FROM daily_news ORDER BY date DESC, timestamp DESC LIMIT {int(limit)}"
                 return pd.read_sql(query, conn)
+
+    def log_decision(
+        self,
+        symbol: str,
+        decision_date: str,
+        action: str,
+        prob_buy: float,
+        prob_hold: float,
+        prob_sell: float,
+        setup_score: float,
+        backend: str,
+        entry_close: float,
+        risk_gate_passed: bool = True,
+        ollama_rationale: Optional[str] = None,
+    ) -> None:
+        """Upserts a Jev-style probabilistic decision into decision_ledger."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO decision_ledger (
+                    symbol, decision_date, action, prob_buy, prob_hold, prob_sell,
+                    setup_score, backend, entry_close, risk_gate_passed, ollama_rationale
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, decision_date, backend) DO UPDATE SET
+                    action=excluded.action,
+                    prob_buy=excluded.prob_buy,
+                    prob_hold=excluded.prob_hold,
+                    prob_sell=excluded.prob_sell,
+                    setup_score=excluded.setup_score,
+                    entry_close=excluded.entry_close,
+                    risk_gate_passed=excluded.risk_gate_passed,
+                    ollama_rationale=COALESCE(excluded.ollama_rationale, decision_ledger.ollama_rationale)
+                """,
+                (
+                    symbol.upper().strip(),
+                    str(decision_date),
+                    str(action),
+                    float(prob_buy),
+                    float(prob_hold),
+                    float(prob_sell),
+                    float(setup_score),
+                    str(backend),
+                    float(entry_close),
+                    1 if risk_gate_passed else 0,
+                    ollama_rationale,
+                ),
+            )
+            conn.commit()
+
+    def get_recent_decisions(self, limit: int = 50) -> pd.DataFrame:
+        """Returns recent logged probabilistic decisions."""
+        with self._get_connection() as conn:
+            query = f"SELECT * FROM decision_ledger ORDER BY decision_date DESC, id DESC LIMIT {int(limit)}"
+            return pd.read_sql(query, conn)
+
+    def resolve_decision_outcomes(
+        self,
+        horizon_days: int = 5,
+        up_threshold: float = 0.04,
+        down_threshold: float = -0.04,
+    ) -> Dict[str, Any]:
+        """
+        Grades unresolved decision_ledger rows once `horizon_days` future EOD
+        sessions exist in `eod_prices`, and returns live hit-rate & Brier stats.
+        """
+        newly_resolved = 0
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            pending = cursor.execute(
+                """
+                SELECT id, symbol, decision_date, entry_close
+                FROM decision_ledger
+                WHERE outcome_label IS NULL AND entry_close IS NOT NULL AND entry_close > 0
+                """
+            ).fetchall()
+
+            for row in pending:
+                fut = cursor.execute(
+                    """
+                    SELECT high, low, close
+                    FROM eod_prices
+                    WHERE symbol = ? AND date > ?
+                    ORDER BY date ASC
+                    LIMIT ?
+                    """,
+                    (row["symbol"], row["decision_date"], int(horizon_days)),
+                ).fetchall()
+                if len(fut) < horizon_days:
+                    continue
+
+                entry_c = float(row["entry_close"])
+                up_p = entry_c * (1.0 + up_threshold)
+                dn_p = entry_c * (1.0 + down_threshold)
+                label = "HOLD"
+                for bar in fut:
+                    hit_up = float(bar["high"]) >= up_p
+                    hit_dn = float(bar["low"]) <= dn_p
+                    if hit_up and not hit_dn:
+                        label = "BUY"
+                        break
+                    if hit_dn and not hit_up:
+                        label = "SELL"
+                        break
+                    if hit_up and hit_dn:
+                        label = "BUY" if float(bar["close"]) >= entry_c else "SELL"
+                        break
+
+                final_ret = (float(fut[-1]["close"]) - entry_c) / entry_c
+                cursor.execute(
+                    """
+                    UPDATE decision_ledger
+                    SET outcome_5d_return = ?, outcome_label = ?, resolved_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (round(final_ret, 6), label, row["id"]),
+                )
+                newly_resolved += 1
+
+            conn.commit()
+
+            all_rows = cursor.execute(
+                "SELECT action, prob_buy, prob_hold, prob_sell, outcome_label FROM decision_ledger"
+            ).fetchall()
+
+        total_count = len(all_rows)
+        resolved = [r for r in all_rows if r["outcome_label"] is not None]
+        resolved_count = len(resolved)
+        hit_rate = None
+        brier_score = None
+        if resolved_count > 0:
+            hits = sum(1 for r in resolved if r["action"] == r["outcome_label"])
+            hit_rate = round(hits / resolved_count, 4)
+            brier_sum = 0.0
+            for r in resolved:
+                y_b = 1.0 if r["outcome_label"] == "BUY" else 0.0
+                y_h = 1.0 if r["outcome_label"] == "HOLD" else 0.0
+                y_s = 1.0 if r["outcome_label"] == "SELL" else 0.0
+                brier_sum += (
+                    (float(r["prob_buy"]) - y_b) ** 2
+                    + (float(r["prob_hold"]) - y_h) ** 2
+                    + (float(r["prob_sell"]) - y_s) ** 2
+                )
+            brier_score = round(brier_sum / resolved_count, 4)
+
+        return {
+            "total_logged": total_count,
+            "resolved_count": resolved_count,
+            "newly_resolved": newly_resolved,
+            "hit_rate": hit_rate,
+            "brier_score": brier_score,
+        }

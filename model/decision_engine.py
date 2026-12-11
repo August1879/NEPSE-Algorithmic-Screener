@@ -254,11 +254,39 @@ class OllamaChartJudge:
         self,
         model: str = "qwen3.5:8b",
         base_url: str = "http://localhost:11434",
-        timeout: float = 15.0,
+        timeout: float = 45.0,
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._resolved_model: Optional[str] = None
+
+    def list_installed_models(self) -> List[str]:
+        try:
+            req = urllib.request.Request(f"{self.base_url}/api/tags", method="GET")
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                if resp.status != 200:
+                    return []
+                payload = json.loads(resp.read().decode("utf-8"))
+                return [m.get("name", "") for m in payload.get("models", []) if m.get("name")]
+        except Exception:
+            return []
+
+    def resolve_model(self, installed: Optional[List[str]] = None) -> str:
+        """Resolves the best matching local Ollama model tag (e.g. qwen3.5:8b / qwen3.5:latest)."""
+        models = installed if installed is not None else self.list_installed_models()
+        if not models:
+            return self.model
+        if self.model in models:
+            return self.model
+        lower_map = {m.lower(): m for m in models}
+        if self.model.lower() in lower_map:
+            return lower_map[self.model.lower()]
+        for prefix in ("qwen3.5", "qwen3", "qwen"):
+            for m in models:
+                if m.lower().startswith(prefix):
+                    return m
+        return models[0]
 
     def is_available(self) -> bool:
         try:
@@ -287,7 +315,7 @@ class OllamaChartJudge:
         }
         body = json.dumps(
             {
-                "model": self.model,
+                "model": self._resolved_model or self.resolve_model(),
                 "stream": False,
                 "think": False,
                 "format": self.JSON_SCHEMA,

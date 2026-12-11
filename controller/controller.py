@@ -221,7 +221,12 @@ class AppController:
         judge = getattr(self.decision_engine, "ollama_judge", None)
         return bool(judge and judge.is_available())
 
-    def evaluate_decision(self, symbol: str, use_ollama: bool = False) -> DecisionPacket:
+    def evaluate_decision(
+        self,
+        symbol: str,
+        use_ollama: bool = False,
+        log_to_ledger: bool = False,
+    ) -> DecisionPacket:
         """
         Runs the Jev-style probabilistic decision engine on a symbol's chart
         history, market psychology, and recent NEPSE news headlines.
@@ -244,10 +249,64 @@ class AppController:
             except Exception:
                 headlines = []
 
-        return self.decision_engine.evaluate(
+        pkt = self.decision_engine.evaluate(
             symbol,
             df,
             psychology=psychology,
             headlines=headlines,
             use_ollama=use_ollama,
         )
+
+        if (log_to_ledger or use_ollama) and df is not None and not df.empty:
+            try:
+                last_row = df.iloc[-1]
+                dec_date = str(last_row.get("date", ""))[:10]
+                entry_close = float(last_row.get("close", 0.0))
+                if dec_date and entry_close > 0:
+                    probs = pkt.action.probabilities
+                    self.db.log_decision(
+                        symbol=pkt.symbol,
+                        decision_date=dec_date,
+                        action=pkt.action.selected,
+                        prob_buy=probs.get("BUY", 0.0),
+                        prob_hold=probs.get("HOLD", 0.0),
+                        prob_sell=probs.get("SELL", 0.0),
+                        setup_score=pkt.setup_quality.score,
+                        backend=pkt.backend,
+                        entry_close=entry_close,
+                        risk_gate_passed=pkt.risk_gate.passed,
+                        ollama_rationale=pkt.ollama_rationale,
+                    )
+            except Exception as e:
+                logger.warning("Failed to log decision for %s: %s", symbol, e)
+
+        return pkt
+
+    def get_decision_calibration_stats(self) -> Dict[str, Any]:
+        """Resolves pending ledger outcomes and returns live hit-rate & Brier stats."""
+        return self.db.resolve_decision_outcomes()
+
+    def retrain_probability_model(
+        self,
+        horizon_days: int = 5,
+        up_threshold: float = 0.04,
+        down_threshold: float = -0.04,
+    ) -> Dict[str, Any]:
+        """
+        Walk-forward retrains the calibrated NEPSE probability model on the
+        current local database, saves weights, and hot-reloads the decision engine.
+        """
+        from model.probabilistic_model import (
+            DEFAULT_MODEL_PATH,
+            train_and_save_from_db,
+        )
+
+        model = train_and_save_from_db(
+            db_path=self.db._effective_path,
+            out_path=DEFAULT_MODEL_PATH,
+            horizon_days=horizon_days,
+            up_threshold=up_threshold,
+            down_threshold=down_threshold,
+        )
+        self.decision_engine.ml_predictor = model.predict_proba_dict
+        return dict(model.metrics)

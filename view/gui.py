@@ -65,8 +65,25 @@ if PYQT_GUI_AVAILABLE:
 
         def run(self):
             try:
-                pkt = self.controller.evaluate_decision(self.symbol, use_ollama=True)
+                pkt = self.controller.evaluate_decision(self.symbol, use_ollama=True, log_to_ledger=True)
                 self.decision_ready.emit(pkt)
+            except Exception as e:
+                self.error_occurred.emit(str(e))
+
+    class RetrainModelWorker(QThread):
+        retrain_finished = pyqtSignal(dict)
+        error_occurred = pyqtSignal(str)
+
+        def __init__(self, controller):
+            super().__init__()
+            self.controller = controller
+
+        def run(self):
+            try:
+                metrics = self.controller.retrain_probability_model()
+                stats = self.controller.get_decision_calibration_stats()
+                metrics["ledger_stats"] = stats
+                self.retrain_finished.emit(metrics)
             except Exception as e:
                 self.error_occurred.emit(str(e))
 
@@ -82,6 +99,7 @@ class NepseScreenerMainWindow(QMainWindow):
         self.current_filter = "All Listed Stocks"
         self.web_view = None
         self._ollama_worker = None
+        self._retrain_worker = None
         self._init_ui()
 
         # Timer for updating live NPT clock & market status
@@ -330,6 +348,16 @@ class NepseScreenerMainWindow(QMainWindow):
         )
         self.ollama_btn.clicked.connect(self._handle_ask_ollama)
         dec_lay.addWidget(self.ollama_btn)
+
+        self.retrain_btn = QPushButton("Retrain ML")
+        self.retrain_btn.setToolTip("Walk-forward retrain calibrated probabilities on latest NEPSE EOD cache")
+        self.retrain_btn.setStyleSheet(
+            "QPushButton { background-color: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 5px; padding: 5px 9px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #30363d; border-color: #8b949e; }"
+            "QPushButton:disabled { color: #6e7681; }"
+        )
+        self.retrain_btn.clicked.connect(self._handle_retrain_ml)
+        dec_lay.addWidget(self.retrain_btn)
         right_col.addWidget(self.decision_card)
 
         self.chart_stack = QStackedWidget()
@@ -944,6 +972,33 @@ class NepseScreenerMainWindow(QMainWindow):
         self.ollama_btn.setEnabled(True)
         self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
         self.status_bar.showMessage(f"Ollama judge error: {err}", 5000)
+
+    def _handle_retrain_ml(self):
+        self.retrain_btn.setEnabled(False)
+        self.retrain_btn.setText("Retraining...")
+        self.status_bar.showMessage("Walk-forward retraining NEPSE probability model on local cache...", 6000)
+        self._retrain_worker = RetrainModelWorker(self.controller)
+        self._retrain_worker.retrain_finished.connect(self._on_retrain_finished)
+        self._retrain_worker.error_occurred.connect(self._on_retrain_error)
+        self._retrain_worker.start()
+
+    def _on_retrain_finished(self, metrics: dict):
+        self.retrain_btn.setEnabled(True)
+        self.retrain_btn.setText("Retrain ML")
+        brier = metrics.get("test_brier", 0.0)
+        temp = metrics.get("temperature", 1.0)
+        n_samples = metrics.get("n_samples", 0)
+        self.status_bar.showMessage(
+            f"Retrained NEPSE ML model on {n_samples:,} samples (Brier {brier:.4f}, T={temp:.2f}).",
+            8000,
+        )
+        if self.selected_symbol:
+            self._update_decision_banner(self.selected_symbol)
+
+    def _on_retrain_error(self, err: str):
+        self.retrain_btn.setEnabled(True)
+        self.retrain_btn.setText("Retrain ML")
+        self.status_bar.showMessage(f"ML retrain failed: {err}", 6000)
 
     def _populate_psychology_tab(self):
         """Populates Market Psychology & Breadth cards and historical table."""
