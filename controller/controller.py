@@ -135,14 +135,16 @@ class AppController:
         on_status=None,
         on_ticker=None,
         on_cycle_finished=None,
-        on_holiday=None
+        on_holiday=None,
+        stop_when_closed: bool = False
     ):
         return self.start_automated_scheduler(
             on_status=on_status,
             on_ticker=on_ticker,
             on_cycle_finished=on_cycle_finished,
             on_holiday=on_holiday,
-            poll_interval_minutes=poll_interval_minutes
+            poll_interval_minutes=poll_interval_minutes,
+            stop_when_closed=stop_when_closed
         )
 
     def stop_scheduler(self):
