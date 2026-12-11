@@ -16,7 +16,7 @@ import urllib.request
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.6.7"
 GITHUB_REPO = "August1879/NEPSE-Algorithmic-Screener"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -118,7 +118,13 @@ if "%ERRORLEVEL%"=="0" (
 )
 
 echo Applying update...
-timeout /t 1 /nobreak > nul
+timeout /t 2 /nobreak > nul
+
+REM Remove stale _internal binaries to prevent mixed DLL/PYD import errors
+if exist "{app_dir}\_internal" (
+    rmdir /S /Q "{app_dir}\_internal"
+    timeout /t 1 /nobreak > nul
+)
 
 xcopy /E /Y /I "{source_dir}" "{app_dir}" > nul
 if exist "{staging_dir}" rmdir /S /Q "{staging_dir}"

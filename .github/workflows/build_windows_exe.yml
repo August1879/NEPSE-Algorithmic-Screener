@@ -46,6 +46,16 @@ jobs:
         run: |
           python test_file_integrity.py
 
+      - name: Stamp Release Version into Updater
+        if: github.ref_type == 'tag'
+        shell: powershell
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ver = $env:TAG_NAME.TrimStart('v')
+          (Get-Content model/updater.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$ver`"" | Set-Content model/updater.py -NoNewline
+          Write-Output "Stamped APP_VERSION = $ver"
+
       - name: Build Standalone Windows Application with PyInstaller
         run: |
           pyinstaller --noconfirm --onedir --noconsole --name "NEPSE_Algorithmic_Screener" --collect-all PyQt6.QtWebEngineWidgets --collect-all PyQt6.QtWebEngineCore --add-data "view/lightweight-charts.standalone.production.js;view" main.py
