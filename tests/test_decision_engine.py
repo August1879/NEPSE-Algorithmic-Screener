@@ -1,0 +1,108 @@
+"""Unit tests for Jev-style probabilistic decision engine (Step 1)."""
+import unittest
+import numpy as np
+import pandas as pd
+
+from model.decision_engine import (
+    ChoiceResult,
+    DecisionPacket,
+    NepseDecisionEngine,
+    NoulResult,
+    ScoreResult,
+    extract_chart_features,
+)
+
+
+def _make_sample_df(n: int = 60, trend: str = "bullish_breakout") -> pd.DataFrame:
+    dates = pd.bdate_range(end="2026-12-11", periods=n)
+    if trend == "bullish_breakout":
+        # Realistic uptrend + sideways base consolidation (RSI ~55-65), then breakout bar
+        base = 100.0 + np.linspace(0.0, 10.0, n) + np.sin(np.arange(n) * 0.9) * 2.5
+        base[-6:-1] = [108.0, 107.2, 108.1, 107.6, 108.4]
+        base[-1] = 113.5
+        closes = base
+        vols = np.full(n, 20000.0)
+        vols[-1] = 95000.0
+    elif trend == "overbought_sell":
+        closes = np.linspace(100.0, 185.0, n)
+        closes[-1] = 180.0
+        vols = np.full(n, 20000.0)
+        vols[-1] = 90000.0
+    else:
+        closes = np.full(n, 100.0)
+        vols = np.full(n, 500.0)  # low liquidity
+
+    opens = closes * 0.99
+    highs = np.maximum(opens, closes) * 1.01
+    lows = np.minimum(opens, closes) * 0.99
+    if trend == "overbought_sell":
+        opens[-1] = 187.0
+        highs[-1] = 188.0
+        lows[-1] = 179.0
+
+    return pd.DataFrame(
+        {
+            "date": [d.strftime("%Y-%m-%d") for d in dates],
+            "open": opens,
+            "high": highs,
+            "low": lows,
+            "close": closes,
+            "volume": vols,
+        }
+    )
+
+
+class TestDecisionEngine(unittest.TestCase):
+    def test_choice_and_score_normalization(self):
+        c = ChoiceResult.from_probabilities({"BUY": 3.0, "HOLD": 1.0, "SELL": 1.0})
+        self.assertEqual(c.selected, "BUY")
+        self.assertAlmostEqual(sum(c.probabilities.values()), 1.0, places=4)
+        self.assertAlmostEqual(c.confidence, 0.6, places=4)
+
+        s = ScoreResult.from_level_probs({1: 0.0, 2: 0.1, 3: 0.2, 4: 0.5, 5: 0.2})
+        self.assertEqual(s.level, 4)
+        self.assertEqual(s.rubric_label, "Strong")
+        self.assertAlmostEqual(sum(s.level_probabilities.values()), 1.0, places=4)
+
+        noul = NoulResult.create("Breakout valid?", 0.78, threshold=0.6)
+        self.assertTrue(noul.verdict)
+
+    def test_bullish_breakout_returns_buy_packet(self):
+        engine = NepseDecisionEngine(min_volume=5000)
+        df = _make_sample_df(60, trend="bullish_breakout")
+        pkt = engine.evaluate("SHIVM", df)
+
+        self.assertIsInstance(pkt, DecisionPacket)
+        self.assertEqual(pkt.symbol, "SHIVM")
+        self.assertTrue(pkt.risk_gate.passed)
+        self.assertEqual(pkt.action.selected, "BUY")
+        self.assertAlmostEqual(sum(pkt.action.probabilities.values()), 1.0, places=4)
+        self.assertGreater(pkt.action.probabilities["BUY"], 0.5)
+        self.assertIn("breakout_valid", pkt.nouls)
+        self.assertEqual(pkt.to_dict()["symbol"], "SHIVM")
+
+    def test_overbought_climax_returns_sell_packet(self):
+        engine = NepseDecisionEngine(min_volume=5000)
+        df = _make_sample_df(60, trend="overbought_sell")
+        pkt = engine.evaluate("OVERB", df)
+        self.assertEqual(pkt.action.selected, "SELL")
+
+    def test_low_liquidity_blocked_by_risk_gate(self):
+        engine = NepseDecisionEngine(min_volume=5000)
+        df = _make_sample_df(60, trend="illiquid")
+        pkt = engine.evaluate("ILLIQ", df)
+
+        self.assertFalse(pkt.risk_gate.passed)
+        self.assertEqual(pkt.action.selected, "HOLD")
+        self.assertGreaterEqual(pkt.action.probabilities["HOLD"], 0.85)
+
+    def test_feature_extractor_has_no_nans(self):
+        df = _make_sample_df(60, trend="bullish_breakout")
+        feats = extract_chart_features(df, psychology={"fear_greed_index": 62.5})
+        self.assertEqual(feats["fear_greed_index"], 62.5)
+        for k, v in feats.items():
+            self.assertFalse(np.isnan(v), f"Feature {k} is NaN")
+
+
+if __name__ == "__main__":
+    unittest.main()
