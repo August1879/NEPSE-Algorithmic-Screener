@@ -168,23 +168,45 @@ class AppController:
         return self.db.get_latest_signals()
 
     def sync_from_cloud(self) -> Tuple[bool, str]:
-        """Pulls latest market database from GitHub repository."""
-        from config import GITHUB_RAW_DB_URL, DB_PATH
+        """Pulls latest market database and daily-retrained ML probability model from GitHub."""
+        import json
+        import urllib.request
+        from config import GITHUB_RAW_DB_URL, GITHUB_RAW_MODEL_URL, DB_PATH
         from model.ingestion import sync_database_from_github
-        success, msg = sync_database_from_github(GITHUB_RAW_DB_URL, DB_PATH)
-        if success:
-            self.db._init_db()
-        return success, msg
+        from model.probabilistic_model import CalibratedNepseModel, DEFAULT_MODEL_PATH
 
-
-    def sync_from_cloud(self):
-        from config import GITHUB_RAW_DB_URL, DB_PATH
-        from model.ingestion import sync_database_from_github
         try:
             success, msg = sync_database_from_github(GITHUB_RAW_DB_URL, DB_PATH)
-            if success:
-                self.db._init_db()
-            return success, msg
+            if not success:
+                return success, msg
+
+            self.db._init_db()
+            try:
+                self.db.resolve_decision_outcomes()
+            except Exception:
+                pass
+
+            # Also pull the latest daily-retrained probability weights and hot-reload
+            try:
+                req = urllib.request.Request(
+                    GITHUB_RAW_MODEL_URL,
+                    headers={"User-Agent": "NEPSE-Algorithmic-Screener"},
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    if resp.status == 200:
+                        raw_bytes = resp.read()
+                        json.loads(raw_bytes.decode("utf-8"))  # validate JSON before writing
+                        DEFAULT_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_path = DEFAULT_MODEL_PATH.with_suffix(".json.tmp")
+                        tmp_path.write_bytes(raw_bytes)
+                        tmp_path.replace(DEFAULT_MODEL_PATH)
+                        model = CalibratedNepseModel.load(DEFAULT_MODEL_PATH)
+                        self.decision_engine.ml_predictor = model.predict_proba_dict
+                        msg = f"{msg} + AI probability model updated."
+            except Exception as model_err:
+                logger.warning("Cloud ML model sync skipped: %s", model_err)
+
+            return True, msg
         except Exception as e:
             return False, str(e)
 

@@ -68,6 +68,7 @@ SIGNAL_TEXT_COLOR = "#155724"
 
 # Cloud Sync Configuration (GitHub Raw Database URL)
 GITHUB_RAW_DB_URL = "https://raw.githubusercontent.com/August1879/NEPSE-Algorithmic-Screener/main/data/nepse_cache.db"
+GITHUB_RAW_MODEL_URL = "https://raw.githubusercontent.com/August1879/NEPSE-Algorithmic-Screener/main/data/nepse_prob_model.json"
 AUTO_SYNC_GITHUB_ON_STARTUP = True
 
 

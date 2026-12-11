@@ -123,5 +123,14 @@ class TestCalibratedNepseModel(unittest.TestCase):
         self.assertEqual(judge.resolve_model(["qwen3:8b", "mistral:latest"]), "qwen3:8b")
 
 
+
+    def test_daily_auto_retrain_workflow_and_cloud_model_url(self):
+        import config
+        wf_path = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "nepse_auto_scraper.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        self.assertIn("train_probability_model.py", wf_text)
+        self.assertTrue(config.GITHUB_RAW_MODEL_URL.endswith("data/nepse_prob_model.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

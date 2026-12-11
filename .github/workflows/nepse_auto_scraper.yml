@@ -33,6 +33,11 @@ jobs:
         run: |
           python main.py --schedule --interval 1 --stop-on-close
 
+      - name: Retrain Walk-Forward Calibrated NEPSE Probability Model
+        if: always()
+        run: |
+          python train_probability_model.py || echo "Warning: ML retrain skipped (non-fatal)"
+
       - name: Commit and push day's dataset
         if: always()
         run: |
