@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 APP_VERSION = "1.6.7"
 GITHUB_REPO = "August1879/NEPSE-Algorithmic-Screener"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+DEFAULT_WINDOWS_ASSET = "NEPSE_Algorithmic_Screener_Windows.zip"
 
 
 def parse_version_tuple(v_str: str) -> Tuple[int, ...]:
@@ -73,10 +75,46 @@ def check_for_updates() -> Tuple[bool, Dict[str, Any]]:
                     "published_at": data.get("published_at", "")
                 }
     except Exception as e:
-        logger.warning(f"Failed to check for updates: {e}")
+        logger.warning(f"GitHub API update check failed ({e}); falling back to rate-limit-free web redirect.")
+        fallback_ok, fallback_info = _check_via_web_redirect()
+        if fallback_info and "error" not in fallback_info:
+            return fallback_ok, fallback_info
         return False, {"error": str(e)}
 
     return False, {}
+
+
+def _check_via_web_redirect() -> Tuple[bool, Dict[str, Any]]:
+    """
+    Rate-limit-free fallback: follows https://github.com/<repo>/releases/latest
+    redirect to .../releases/tag/<tag> and builds the Windows zip download URL.
+    """
+    try:
+        req = urllib.request.Request(
+            RELEASES_WEB_URL,
+            headers={"User-Agent": "NEPSE-Algorithmic-Screener-Updater"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            final_url = resp.geturl().rstrip("/")
+        if "/releases/tag/" not in final_url:
+            return False, {"error": f"Unexpected release URL: {final_url}"}
+        tag = final_url.split("/releases/tag/")[-1]
+        latest_ver = parse_version_tuple(tag)
+        curr_ver = parse_version_tuple(APP_VERSION)
+        download_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{DEFAULT_WINDOWS_ASSET}"
+        has_update = latest_ver > curr_ver
+        return has_update, {
+            "tag_name": tag,
+            "name": f"NEPSE Screener {tag}",
+            "body": f"Release {tag} (resolved via GitHub Releases redirect).",
+            "asset_name": DEFAULT_WINDOWS_ASSET,
+            "download_url": download_url,
+            "size_mb": 0,
+            "published_at": "",
+        }
+    except Exception as e:
+        logger.warning(f"Web redirect update fallback failed: {e}")
+        return False, {"error": str(e)}
 
 
 def apply_update_and_restart(zip_path: Path):
