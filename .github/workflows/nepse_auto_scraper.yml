@@ -44,6 +44,6 @@ jobs:
             echo "No changes to commit."
           else
             git commit -m "Save 1-minute intraday market session data [skip ci]" || true
-            git pull --rebase origin main || (git rebase --abort && git pull -s recursive -X ours origin main) || true
-            git push origin HEAD:main
+            git pull --rebase origin refs/heads/main || (git rebase --abort && git pull -s recursive -X ours origin refs/heads/main) || true
+            git push origin HEAD:refs/heads/main
           fi
