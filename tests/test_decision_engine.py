@@ -182,5 +182,16 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(judge.resolve_model(installed, prefer_vision=True), "qwen3-vl:8b")
 
 
+
+    def test_ollama_extracts_fenced_and_embedded_json(self):
+        from model.decision_engine import OllamaChartJudge
+
+        fenced = 'Here is my analysis:\n```json\n{"p_buy": 0.55, "p_hold": 0.30, "p_sell": 0.15, "rationale": "Cup breakout"}\n```'
+        parsed = OllamaChartJudge._extract_json_object(fenced)
+        self.assertIsNotNone(parsed)
+        self.assertAlmostEqual(parsed["p_buy"], 0.55, places=2)
+        self.assertIsNone(OllamaChartJudge._extract_json_object(""))
+
+
 if __name__ == "__main__":
     unittest.main()

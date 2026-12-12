@@ -58,7 +58,7 @@ jobs:
 
       - name: Build Standalone Windows Application with PyInstaller
         run: |
-          pyinstaller --noconfirm --onedir --noconsole --name "NEPSE_Algorithmic_Screener" --collect-all PyQt6.QtWebEngineWidgets --collect-all PyQt6.QtWebEngineCore --add-data "view/lightweight-charts.standalone.production.js;view" --add-data "data/nepse_prob_model.json;data" main.py
+          pyinstaller --noconfirm --onedir --noconsole --name "NEPSE_Algorithmic_Screener" --collect-all PyQt6.QtWebEngineWidgets --collect-all PyQt6.QtWebEngineCore --add-data "view/lightweight-charts.standalone.production.js;view" --add-data "data/nepse_prob_model.json;data" --add-data "data/nepse_cache.db;data" main.py
 
       - name: Automated Windows Executable Launch & Smoke-Test
         shell: powershell

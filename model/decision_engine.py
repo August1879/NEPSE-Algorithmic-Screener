@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 import urllib.request
 from dataclasses import dataclass, field, asdict
@@ -327,6 +328,30 @@ class OllamaChartJudge:
                     return m
         return models[0]
 
+    @staticmethod
+    def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+        """Extracts the first valid JSON object from raw or markdown-fenced LLM output."""
+        if not text:
+            return None
+        cleaned = re.sub(r"```(?:json)?", "", text, flags=re.IGNORECASE).replace("```", "").strip()
+        try:
+            obj = json.loads(cleaned)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        # Fallback: locate outermost {...} block
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                obj = json.loads(cleaned[start : end + 1])
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                return None
+        return None
+
     def is_available(self) -> bool:
         try:
             req = urllib.request.Request(f"{self.base_url}/api/tags", method="GET")
@@ -378,32 +403,33 @@ class OllamaChartJudge:
         if is_vision and chart_image_b64:
             user_msg["images"] = [chart_image_b64]
 
-        body = json.dumps(
-            {
-                "model": chosen_model,
-                "stream": False,
-                "think": False,
-                "keep_alive": "15m",
-                "format": "json",
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are a quantitative NEPSE swing chart classifier. "
-                            "Return ONLY compact JSON with keys: p_buy, p_hold, p_sell "
-                            "(numbers summing to 1.0), setup_score (1-5), p_breakout_holds (0-1), "
-                            "and rationale (max 30 words)."
-                        ),
-                    },
-                    user_msg,
-                ],
-                "options": {
-                    "temperature": 0.1,
-                    "num_ctx": 2560 if is_vision else 2048,
-                    "num_predict": 180,
+        req_obj: Dict[str, Any] = {
+            "model": chosen_model,
+            "stream": False,
+            "think": False,
+            "keep_alive": "15m",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a quantitative NEPSE swing chart classifier. "
+                        "Respond with ONLY a single raw JSON object (no markdown, no explanation outside JSON) "
+                        "containing keys: p_buy, p_hold, p_sell (numbers summing to 1.0), "
+                        "setup_score (1-5), p_breakout_holds (0-1), and rationale (max 30 words)."
+                    ),
                 },
-            }
-        ).encode("utf-8")
+                user_msg,
+            ],
+            "options": {
+                "temperature": 0.1,
+                "num_ctx": 4096 if is_vision else 2048,
+                "num_predict": 400 if is_vision else 180,
+            },
+        }
+        # Omit constrained format="json" on vision models where qwen3-vl can emit empty content
+        if not is_vision:
+            req_obj["format"] = "json"
+        body = json.dumps(req_obj).encode("utf-8")
 
         t0 = time.perf_counter()
         try:
@@ -416,8 +442,12 @@ class OllamaChartJudge:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 self.last_latency_sec = round(time.perf_counter() - t0, 2)
-                content = data.get("message", {}).get("content", "")
-                parsed = json.loads(content)
+                msg = data.get("message", {}) or {}
+                content = (msg.get("content") or "").strip()
+                thinking = (msg.get("thinking") or "").strip()
+                parsed = self._extract_json_object(content) or self._extract_json_object(thinking)
+                if not parsed:
+                    raise ValueError(f"Model returned no valid JSON object (content len={len(content)}).")
                 self._resolved_model = chosen_model
                 return parsed
         except Exception as e:

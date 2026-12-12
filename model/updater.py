@@ -163,7 +163,7 @@ taskkill /F /IM QtWebEngineProcess.exe >nul 2>&1
 timeout /t 2 /nobreak > nul
 
 REM Mirror updated files cleanly with automatic retries on transient Windows/AV locks
-robocopy "{source_dir}" "{app_dir}" /MIR /R:5 /W:2 /NFL /NDL /NJH /NJS >nul
+robocopy "{source_dir}" "{app_dir}" /MIR /XF nepse_cache.db settings.json /R:5 /W:2 /NFL /NDL /NJH /NJS >nul
 if %ERRORLEVEL% GEQ 8 (
     xcopy /E /Y /I "{source_dir}" "{app_dir}" > nul
 )
