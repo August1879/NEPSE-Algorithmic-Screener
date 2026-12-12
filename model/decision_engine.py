@@ -212,6 +212,7 @@ def extract_chart_features(
         "bars": float(len(df)),
         "close": round(close, 2),
         "volume": round(volume, 2),
+        "vol_mean_20": round(vol_mean_20, 2),
         "ret_1d": _safe_ret(1),
         "ret_5d": _safe_ret(5),
         "ret_20d": _safe_ret(20),
@@ -257,7 +258,7 @@ class OllamaChartJudge:
         self,
         model: str = "qwen3.5:8b",
         base_url: str = "http://localhost:11434",
-        timeout: float = 90.0,
+        timeout: float = 180.0,
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
@@ -337,18 +338,25 @@ class OllamaChartJudge:
                 "model": chosen_model,
                 "stream": False,
                 "think": False,
-                "format": self.JSON_SCHEMA,
+                "keep_alive": "15m",
+                "format": "json",
                 "messages": [
                     {
                         "role": "system",
                         "content": (
-                            "You are a quantitative NEPSE decision classifier. "
-                            "Output strictly valid JSON matching the schema."
+                            "You are a quantitative NEPSE swing classifier. "
+                            "Return ONLY compact JSON with keys: p_buy, p_hold, p_sell "
+                            "(numbers summing to 1.0), setup_score (1-5), p_breakout_holds (0-1), "
+                            "and rationale (max 25 words)."
                         ),
                     },
                     {"role": "user", "content": json.dumps(prompt_payload)},
                 ],
-                "options": {"temperature": 0.1},
+                "options": {
+                    "temperature": 0.1,
+                    "num_ctx": 2048,
+                    "num_predict": 180,
+                },
             }
         ).encode("utf-8")
 
@@ -411,8 +419,9 @@ class NepseDecisionEngine:
         reasons: List[str] = []
         if not features or features.get("bars", 0) < self.min_bars:
             reasons.append(f"Insufficient history (< {self.min_bars} bars)")
-        if features.get("volume", 0) < self.min_volume:
-            reasons.append(f"Low liquidity (volume < {self.min_volume:,})")
+        eff_vol = max(features.get("volume", 0), features.get("vol_mean_20", 0))
+        if eff_vol < self.min_volume:
+            reasons.append(f"Low liquidity (20d avg volume < {self.min_volume:,})")
         ret_1d = features.get("ret_1d", 0.0)
         if abs(ret_1d) >= 9.9:
             reasons.append(f"NEPSE circuit limit hit ({ret_1d:+.2f}%)")
