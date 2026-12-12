@@ -129,5 +129,41 @@ class TestDecisionEngine(unittest.TestCase):
             self.assertNotIn("ollama", pkt_fallback.backend)
 
 
+
+    def test_ollama_details_tracks_diff_and_error(self):
+        from model.decision_engine import OllamaChartJudge
+
+        class MockJudge(OllamaChartJudge):
+            def judge(self, symbol, features, **kwargs):
+                self.last_model_used = "qwen3.5:8b"
+                self.last_latency_sec = 4.2
+                return {
+                    "p_buy": 0.75,
+                    "p_hold": 0.15,
+                    "p_sell": 0.10,
+                    "setup_score": 4.4,
+                    "p_breakout_holds": 0.72,
+                    "rationale": "Strong breakout with clean broker flow.",
+                }
+
+        dates = pd.bdate_range("2026-01-01", periods=60)
+        closes = [100.0 + i * 0.5 for i in range(60)]
+        df = pd.DataFrame({
+            "date": [d.strftime("%Y-%m-%d") for d in dates],
+            "open": closes,
+            "high": [c + 1.0 for c in closes],
+            "low": [c - 0.5 for c in closes],
+            "close": closes,
+            "volume": [25000] * 60,
+        })
+        eng = NepseDecisionEngine(auto_load_ml=False, ollama_judge=MockJudge())
+        pkt = eng.evaluate("NABIL", df, use_ollama=True)
+        self.assertIsNotNone(pkt.ollama_details)
+        self.assertEqual(pkt.ollama_details["status"], "ok")
+        self.assertEqual(pkt.ollama_details["latency_sec"], 4.2)
+        self.assertIn("delta_probs", pkt.ollama_details)
+        self.assertIn("Strong breakout", pkt.ollama_details["rationale"])
+
+
 if __name__ == "__main__":
     unittest.main()

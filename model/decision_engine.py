@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import urllib.request
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable, Dict, List, Optional
@@ -128,6 +129,7 @@ class DecisionPacket:
     risk_gate: RiskGateResult
     features: Dict[str, float]
     ollama_rationale: Optional[str] = None
+    ollama_details: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -255,12 +257,15 @@ class OllamaChartJudge:
         self,
         model: str = "qwen3.5:8b",
         base_url: str = "http://localhost:11434",
-        timeout: float = 45.0,
+        timeout: float = 90.0,
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._resolved_model: Optional[str] = None
+        self.last_error: Optional[str] = None
+        self.last_latency_sec: Optional[float] = None
+        self.last_model_used: Optional[str] = None
 
     def list_installed_models(self) -> List[str]:
         try:
@@ -322,9 +327,14 @@ class OllamaChartJudge:
                 "pump exhaustion, and repeated past failure patterns."
             ),
         }
+        self.last_error = None
+        self.last_latency_sec = None
+        chosen_model = self._resolved_model or self.resolve_model()
+        self.last_model_used = chosen_model
+
         body = json.dumps(
             {
-                "model": self._resolved_model or self.resolve_model(),
+                "model": chosen_model,
                 "stream": False,
                 "think": False,
                 "format": self.JSON_SCHEMA,
@@ -342,6 +352,7 @@ class OllamaChartJudge:
             }
         ).encode("utf-8")
 
+        t0 = time.perf_counter()
         try:
             req = urllib.request.Request(
                 f"{self.base_url}/api/chat",
@@ -351,10 +362,14 @@ class OllamaChartJudge:
             )
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+                self.last_latency_sec = round(time.perf_counter() - t0, 2)
                 content = data.get("message", {}).get("content", "")
                 parsed = json.loads(content)
+                self._resolved_model = chosen_model
                 return parsed
-        except Exception:
+        except Exception as e:
+            self.last_latency_sec = round(time.perf_counter() - t0, 2)
+            self.last_error = str(e)
             return None
 
 
@@ -539,7 +554,6 @@ class NepseDecisionEngine:
         else:
             probs = stat_probs
 
-        ollama_rationale: Optional[str] = None
         # Step 5: Trap, wash-trade manipulation & valuation-stretch penalty
         from .postmortem_engine import compute_trap_signals
         traps = compute_trap_signals(features, floorsheet=floorsheet, fundamentals=fundamentals)
@@ -555,30 +569,63 @@ class NepseDecisionEngine:
                 }
             )
 
+        ollama_rationale: Optional[str] = None
+        ollama_details: Optional[Dict[str, Any]] = None
         # Optional local Ollama blend (e.g., qwen3.5:8b) on selected ticker
-        if use_ollama and self.ollama_judge is not None and risk_gate.passed:
-            llm_out = self.ollama_judge.judge(
-                symbol,
-                features,
-                headlines=headlines,
-                fundamentals=fundamentals,
-                floorsheet=floorsheet,
-                recent_lessons=recent_lessons,
-            )
-            if llm_out:
-                llm_probs = _normalize_probs(
-                    {
-                        "BUY": llm_out.get("p_buy", 0.0),
-                        "HOLD": llm_out.get("p_hold", 1.0),
-                        "SELL": llm_out.get("p_sell", 0.0),
+        if use_ollama and self.ollama_judge is not None:
+            if not risk_gate.passed:
+                ollama_details = {
+                    "status": "skipped",
+                    "model": self.ollama_judge.model,
+                    "error": "Skipped because Risk Gate blocked this ticker (" + "; ".join(risk_gate.reasons) + ").",
+                }
+            else:
+                base_probs = dict(probs)
+                llm_out = self.ollama_judge.judge(
+                    symbol,
+                    features,
+                    headlines=headlines,
+                    fundamentals=fundamentals,
+                    floorsheet=floorsheet,
+                    recent_lessons=recent_lessons,
+                )
+                model_used = self.ollama_judge.last_model_used or self.ollama_judge.model
+                latency = self.ollama_judge.last_latency_sec
+                if llm_out:
+                    llm_probs = _normalize_probs(
+                        {
+                            "BUY": llm_out.get("p_buy", 0.0),
+                            "HOLD": llm_out.get("p_hold", 1.0),
+                            "SELL": llm_out.get("p_sell", 0.0),
+                        }
+                    )
+                    w = self.ollama_weight
+                    probs = _normalize_probs(
+                        {k: (1.0 - w) * base_probs[k] + w * llm_probs[k] for k in ("BUY", "HOLD", "SELL")}
+                    )
+                    ollama_rationale = str(llm_out.get("rationale", "")).strip() or None
+                    backend = f"{backend}+ollama({model_used})"
+                    ollama_details = {
+                        "status": "ok",
+                        "model": model_used,
+                        "latency_sec": latency,
+                        "weight": w,
+                        "base_probs": base_probs,
+                        "ollama_raw_probs": llm_probs,
+                        "final_probs": dict(probs),
+                        "delta_probs": {k: round(probs[k] - base_probs[k], 4) for k in ("BUY", "HOLD", "SELL")},
+                        "setup_score": llm_out.get("setup_score"),
+                        "p_breakout_holds": llm_out.get("p_breakout_holds"),
+                        "rationale": ollama_rationale or "No written rationale returned by model.",
                     }
-                )
-                w = self.ollama_weight
-                probs = _normalize_probs(
-                    {k: (1.0 - w) * probs[k] + w * llm_probs[k] for k in ("BUY", "HOLD", "SELL")}
-                )
-                ollama_rationale = str(llm_out.get("rationale", "")).strip() or None
-                backend = f"{backend}+ollama({self.ollama_judge.model})"
+                else:
+                    ollama_details = {
+                        "status": "error",
+                        "model": model_used,
+                        "latency_sec": latency,
+                        "base_probs": base_probs,
+                        "error": self.ollama_judge.last_error or "Ollama did not return a valid JSON verdict.",
+                    }
 
         # Hard deterministic risk gate: block directional execution if gate fails
         if not risk_gate.passed:
@@ -620,4 +667,5 @@ class NepseDecisionEngine:
             risk_gate=risk_gate,
             features=features,
             ollama_rationale=ollama_rationale,
+            ollama_details=ollama_details,
         )

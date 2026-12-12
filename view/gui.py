@@ -389,6 +389,43 @@ class NepseScreenerMainWindow(QMainWindow):
         dec_lay.addWidget(self.autopsy_btn)
         right_col.addWidget(self.decision_card)
 
+        # Collapsible Qwen 3.5 Verdict & Before->After Diff Panel
+        self.ollama_panel = QFrame()
+        self.ollama_panel.setVisible(False)
+        self.ollama_panel.setStyleSheet(
+            "QFrame { background-color: #0d1b2a; border: 1px solid #388bfd; border-radius: 7px; padding: 6px; }"
+        )
+        ol_lay = QVBoxLayout(self.ollama_panel)
+        ol_lay.setContentsMargins(10, 6, 10, 6)
+        ol_lay.setSpacing(4)
+
+        ol_hdr_row = QHBoxLayout()
+        self.ollama_status_lbl = QLabel("Qwen 3.5 Verdict")
+        self.ollama_status_lbl.setStyleSheet("color: #79c0ff; font-weight: bold; font-size: 11px; border: none;")
+        ol_hdr_row.addWidget(self.ollama_status_lbl, stretch=1)
+
+        self.ollama_close_btn = QPushButton("×")
+        self.ollama_close_btn.setFixedSize(20, 20)
+        self.ollama_close_btn.setToolTip("Hide Qwen 3.5 panel")
+        self.ollama_close_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #8b949e; border: none; font-size: 14px; font-weight: bold; }"
+            "QPushButton:hover { color: #e6edf3; }"
+        )
+        self.ollama_close_btn.clicked.connect(lambda: self.ollama_panel.setVisible(False))
+        ol_hdr_row.addWidget(self.ollama_close_btn)
+        ol_lay.addLayout(ol_hdr_row)
+
+        self.ollama_diff_lbl = QLabel("")
+        self.ollama_diff_lbl.setWordWrap(True)
+        self.ollama_diff_lbl.setStyleSheet("color: #e6edf3; font-size: 11px; border: none;")
+        ol_lay.addWidget(self.ollama_diff_lbl)
+
+        self.ollama_reason_lbl = QLabel("")
+        self.ollama_reason_lbl.setWordWrap(True)
+        self.ollama_reason_lbl.setStyleSheet("color: #c9d1d9; font-size: 11px; border: none;")
+        ol_lay.addWidget(self.ollama_reason_lbl)
+        right_col.addWidget(self.ollama_panel)
+
         self.chart_stack = QStackedWidget()
         self.canvas = ChartCanvas(self, width=8, height=7)
         self.chart_stack.addWidget(self.canvas)
@@ -963,6 +1000,7 @@ class NepseScreenerMainWindow(QMainWindow):
             self.decision_meta_lbl.setText(f"Risk Gate Blocked -> HOLD ({reasons})")
 
     def _update_decision_banner(self, symbol: str):
+        self.ollama_panel.setVisible(False)
         try:
             pkt = self.controller.evaluate_decision(symbol, use_ollama=False)
             self._apply_decision_packet(pkt)
@@ -976,7 +1014,14 @@ class NepseScreenerMainWindow(QMainWindow):
         sym = self.selected_symbol
         self.ollama_btn.setEnabled(False)
         self.ollama_btn.setText("Analyzing...")
-        self.status_bar.showMessage(f"Querying local Ollama (qwen3.5:8b) for {sym}...", 5000)
+        self.ollama_panel.setStyleSheet(
+            "QFrame { background-color: #0d1b2a; border: 1px solid #388bfd; border-radius: 7px; padding: 6px; }"
+        )
+        self.ollama_status_lbl.setText(f"Running Local Ollama (qwen3.5:8b) on {sym}...")
+        self.ollama_diff_lbl.setText("Evaluating chart structure, NEPSE news, fundamentals, floorsheet broker metrics & past lessons...")
+        self.ollama_reason_lbl.setText("First run after PC boot may take 20-60s while Ollama loads the 8B model into RAM/VRAM.")
+        self.ollama_panel.setVisible(True)
+        self.status_bar.showMessage(f"Querying local Ollama (qwen3.5:8b) for {sym}...", 8000)
 
         self._ollama_worker = OllamaDecisionWorker(self.controller, sym)
         self._ollama_worker.decision_ready.connect(self._on_ollama_decision_ready)
@@ -989,20 +1034,56 @@ class NepseScreenerMainWindow(QMainWindow):
         if self.selected_symbol and pkt and pkt.symbol != self.selected_symbol:
             return
         self._apply_decision_packet(pkt)
-        if pkt and "ollama" in pkt.backend:
-            rationale = getattr(pkt, "ollama_rationale", "") or ""
-            if rationale:
-                self.decision_meta_lbl.setToolTip(f"Qwen 3.5 rationale: {rationale}")
-                short_r = (rationale[:85] + "...") if len(rationale) > 88 else rationale
-                self.status_bar.showMessage(f"Qwen 3.5 ({pkt.symbol}): {short_r}", 8000)
-            else:
-                self.status_bar.showMessage(f"Blended Qwen 3.5 (Ollama) decision for {pkt.symbol}.", 5000)
+        details = getattr(pkt, "ollama_details", None) or {}
+        status = details.get("status", "")
+
+        if status == "ok":
+            model_used = details.get("model", "qwen3.5:8b")
+            lat = details.get("latency_sec")
+            lat_txt = f" in {lat:.1f}s" if lat is not None else ""
+            bp = details.get("base_probs", {})
+            rp = details.get("ollama_raw_probs", {})
+            fp = details.get("final_probs", {})
+            dp = details.get("delta_probs", {})
+
+            self.ollama_panel.setStyleSheet(
+                "QFrame { background-color: #0d2318; border: 1px solid #2ea043; border-radius: 7px; padding: 6px; }"
+            )
+            self.ollama_status_lbl.setText(f"Qwen 3.5 ({model_used}) Verified{lat_txt}  •  Blended into {pkt.symbol}")
+            self.ollama_diff_lbl.setText(
+                f"ML Only: BUY {bp.get('BUY',0)*100:.1f}% / HOLD {bp.get('HOLD',0)*100:.1f}% / SELL {bp.get('SELL',0)*100:.1f}%   →   "
+                f"Qwen Raw: BUY {rp.get('BUY',0)*100:.1f}% / HOLD {rp.get('HOLD',0)*100:.1f}% / SELL {rp.get('SELL',0)*100:.1f}%   →   "
+                f"Final: BUY {fp.get('BUY',0)*100:.1f}% ({dp.get('BUY',0)*100:+.1f}%) | "
+                f"HOLD {fp.get('HOLD',0)*100:.1f}% ({dp.get('HOLD',0)*100:+.1f}%) | "
+                f"SELL {fp.get('SELL',0)*100:.1f}% ({dp.get('SELL',0)*100:+.1f}%)"
+            )
+            rationale = details.get("rationale") or getattr(pkt, "ollama_rationale", "") or ""
+            self.ollama_reason_lbl.setText(f"Qwen Reasoning: {rationale}")
+            self.ollama_panel.setVisible(True)
+            self.status_bar.showMessage(f"Qwen 3.5 ({model_used}) completed{lat_txt} for {pkt.symbol}.", 6000)
         else:
-            self.status_bar.showMessage("Ollama not reachable at localhost:11434 — showing local calibrated probabilities.", 6000)
+            err_msg = details.get("error") or "Ollama not reachable at localhost:11434."
+            lat = details.get("latency_sec")
+            lat_txt = f" after {lat:.1f}s" if lat is not None else ""
+            self.ollama_panel.setStyleSheet(
+                "QFrame { background-color: #2d1b14; border: 1px solid #d29922; border-radius: 7px; padding: 6px; }"
+            )
+            self.ollama_status_lbl.setText(f"Ollama Fallback{lat_txt} — Showing Local Calibrated ML Only")
+            self.ollama_diff_lbl.setText(f"Reason: {err_msg}")
+            self.ollama_reason_lbl.setText("Tip: Make sure Ollama is running locally (ollama serve) and retry once the model is warmed up.")
+            self.ollama_panel.setVisible(True)
+            self.status_bar.showMessage(f"Ollama fallback{lat_txt}: {err_msg}", 7000)
 
     def _on_ollama_decision_error(self, err: str):
         self.ollama_btn.setEnabled(True)
         self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
+        self.ollama_panel.setStyleSheet(
+            "QFrame { background-color: #2d1418; border: 1px solid #f85149; border-radius: 7px; padding: 6px; }"
+        )
+        self.ollama_status_lbl.setText("Ollama Worker Error")
+        self.ollama_diff_lbl.setText(str(err))
+        self.ollama_reason_lbl.setText("")
+        self.ollama_panel.setVisible(True)
         self.status_bar.showMessage(f"Ollama judge error: {err}", 5000)
 
     def _handle_retrain_ml(self):
