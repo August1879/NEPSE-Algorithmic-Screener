@@ -127,6 +127,7 @@ class DecisionPacket:
     nouls: Dict[str, NoulResult]
     risk_gate: RiskGateResult
     features: Dict[str, float]
+    ollama_rationale: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -515,13 +516,19 @@ class NepseDecisionEngine:
         date_str = str(df.iloc[-1]["date"])[:10] if "date" in df.columns else None
         risk_gate = self._evaluate_risk_gate(features)
 
+        stat_probs = self._statistical_action_probs(features)
         backend = "statistical_v1"
         if self.ml_predictor is not None and risk_gate.passed:
-            probs = self.ml_predictor(features)
+            ml_probs = _normalize_probs(self.ml_predictor(features))
+            # Hybrid blend: anchors technical regime structure to calibrated NEPSE base rates
+            probs = _normalize_probs(
+                {k: 0.50 * ml_probs[k] + 0.50 * stat_probs[k] for k in ("BUY", "HOLD", "SELL")}
+            )
             backend = "calibrated_ml"
         else:
-            probs = self._statistical_action_probs(features)
+            probs = stat_probs
 
+        ollama_rationale: Optional[str] = None
         # Optional local Ollama blend (e.g., qwen3.5:8b) on selected ticker
         if use_ollama and self.ollama_judge is not None and risk_gate.passed:
             llm_out = self.ollama_judge.judge(symbol, features, headlines=headlines)
@@ -537,13 +544,31 @@ class NepseDecisionEngine:
                 probs = _normalize_probs(
                     {k: (1.0 - w) * probs[k] + w * llm_probs[k] for k in ("BUY", "HOLD", "SELL")}
                 )
+                ollama_rationale = str(llm_out.get("rationale", "")).strip() or None
                 backend = f"{backend}+ollama({self.ollama_judge.model})"
 
         # Hard deterministic risk gate: block directional execution if gate fails
         if not risk_gate.passed:
             probs = _normalize_probs({"BUY": 0.05, "HOLD": 0.90, "SELL": 0.05})
 
-        action = ChoiceResult.from_probabilities(probs)
+        # Conviction / Abstain rule: require clear directional edge (>= 8% spread & >= HOLD)
+        p_buy = probs["BUY"]
+        p_hold = probs["HOLD"]
+        p_sell = probs["SELL"]
+        if not risk_gate.passed:
+            selected = "HOLD"
+        elif p_buy >= p_hold and (p_buy - p_sell) >= 0.08:
+            selected = "BUY"
+        elif p_sell >= p_hold and (p_sell - p_buy) >= 0.08:
+            selected = "SELL"
+        else:
+            selected = "HOLD"
+
+        action = ChoiceResult(
+            selected=selected,
+            probabilities=probs,
+            confidence=probs[selected],
+        )
         setup_quality = self._compute_setup_score(action, risk_gate, features)
         nouls = self._compute_nouls(features, action)
 
@@ -556,4 +581,5 @@ class NepseDecisionEngine:
             nouls=nouls,
             risk_gate=risk_gate,
             features=features,
+            ollama_rationale=ollama_rationale,
         )

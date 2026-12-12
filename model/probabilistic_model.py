@@ -100,8 +100,8 @@ def _multiclass_logloss(probs: np.ndarray, y: np.ndarray) -> float:
 
 def build_triple_barrier_dataset(
     db_path: Path = DB_PATH,
-    horizon: int = 10,
-    up_pct: float = 5.0,
+    horizon: int = 5,
+    up_pct: float = 3.5,
     down_pct: float = 3.5,
     min_volume: int = MIN_LIQUIDITY_VOLUME,
 ) -> pd.DataFrame:
@@ -120,9 +120,9 @@ def build_triple_barrier_dataset(
         )
         try:
             psych_df = pd.read_sql_query(
-                "SELECT date, fear_greed_index FROM market_psychology", conn
+                "SELECT date, fear_greed_score FROM market_psychology", conn
             )
-            psych_map = dict(zip(psych_df["date"].astype(str).str[:10], psych_df["fear_greed_index"]))
+            psych_map = dict(zip(psych_df["date"].astype(str).str[:10], psych_df["fear_greed_score"]))
         except Exception:
             psych_map = {}
     finally:
@@ -197,19 +197,14 @@ def build_triple_barrier_dataset(
             if vol[i] < min_volume or abs(ret_1d[i]) >= 9.9 or c0 <= 0:
                 labels[i] = -1
                 continue
-            fut_h = high[i + 1 : i + 1 + horizon]
-            fut_l = low[i + 1 : i + 1 + horizon]
             fut_c = close[i + horizon]
-            fwd_ret[i] = ((fut_c - c0) / c0) * 100.0
+            ret_pct = ((fut_c - c0) / c0) * 100.0
+            fwd_ret[i] = ret_pct
 
-            hit_up = np.where(fut_h >= c0 * up_mult)[0]
-            hit_dn = np.where(fut_l <= c0 * dn_mult)[0]
-            first_up = int(hit_up[0]) if len(hit_up) else horizon + 1
-            first_dn = int(hit_dn[0]) if len(hit_dn) else horizon + 1
-
-            if first_up < first_dn:
+            # Balanced close-to-close forward return labeling (prevents intraday wick noise)
+            if ret_pct >= up_pct:
                 labels[i] = CLASS_TO_IDX["BUY"]
-            elif first_dn < first_up:
+            elif ret_pct <= -down_pct:
                 labels[i] = CLASS_TO_IDX["SELL"]
             else:
                 labels[i] = CLASS_TO_IDX["HOLD"]
@@ -303,6 +298,8 @@ class CalibratedNepseModel:
             "HOLD": round(float(probs[1]), 4),
             "SELL": round(float(probs[2]), 4),
         }
+
+    predict_proba_dict = predict_proba
 
     def fit_walk_forward(
         self,
@@ -451,3 +448,23 @@ class CalibratedNepseModel:
             )
         except Exception:
             return None
+
+
+def train_and_save_from_db(
+    db_path: Path = DB_PATH,
+    out_path: Path = DEFAULT_MODEL_PATH,
+    horizon_days: int = 5,
+    up_threshold: float = 0.035,
+    down_threshold: float = -0.035,
+) -> CalibratedNepseModel:
+    """Builds balanced close-to-close dataset from SQLite, walk-forward trains, and saves JSON weights."""
+    ds = build_triple_barrier_dataset(
+        db_path=db_path,
+        horizon=horizon_days,
+        up_pct=abs(up_threshold) * 100.0,
+        down_pct=abs(down_threshold) * 100.0,
+    )
+    model = CalibratedNepseModel()
+    model.fit_walk_forward(ds)
+    model.save(out_path)
+    return model

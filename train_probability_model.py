@@ -18,8 +18,8 @@ def main():
     parser = argparse.ArgumentParser(description="Train & calibrate NEPSE probabilistic decision model")
     parser.add_argument("--db", type=Path, default=DB_PATH, help="Path to nepse_cache.db")
     parser.add_argument("--out", type=Path, default=DEFAULT_MODEL_PATH, help="Output JSON model path")
-    parser.add_argument("--horizon", type=int, default=10, help="Forward trading days (default: 10)")
-    parser.add_argument("--up-pct", type=float, default=5.0, help="Upper BUY barrier %% (default: 5.0)")
+    parser.add_argument("--horizon", type=int, default=5, help="Forward trading days (default: 10)")
+    parser.add_argument("--up-pct", type=float, default=3.5, help="Upper BUY barrier %% (default: 5.0)")
     parser.add_argument("--down-pct", type=float, default=3.5, help="Lower SELL barrier %% (default: 3.5)")
     args = parser.parse_args()
 

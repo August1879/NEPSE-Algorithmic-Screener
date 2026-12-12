@@ -522,8 +522,8 @@ class DatabaseManager:
     def resolve_decision_outcomes(
         self,
         horizon_days: int = 5,
-        up_threshold: float = 0.04,
-        down_threshold: float = -0.04,
+        up_threshold: float = 0.035,
+        down_threshold: float = -0.035,
     ) -> Dict[str, Any]:
         """
         Grades unresolved decision_ledger rows once `horizon_days` future EOD
