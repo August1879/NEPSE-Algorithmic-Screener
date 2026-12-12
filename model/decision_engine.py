@@ -340,7 +340,7 @@ class OllamaChartJudge:
                 return obj
         except Exception:
             pass
-        # Fallback: locate outermost {...} block
+        # Fallback 1: locate outermost {...} block
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end > start:
@@ -349,7 +349,28 @@ class OllamaChartJudge:
                 if isinstance(obj, dict):
                     return obj
             except Exception:
-                return None
+                pass
+
+        # Fallback 2: recover core numeric keys if JSON was truncated before closing brace
+        pb = re.search(r'"p_buy"\s*:\s*([0-9]*\.?[0-9]+)', cleaned)
+        ph = re.search(r'"p_hold"\s*:\s*([0-9]*\.?[0-9]+)', cleaned)
+        ps = re.search(r'"p_sell"\s*:\s*([0-9]*\.?[0-9]+)', cleaned)
+        if pb and ph and ps:
+            recovered: Dict[str, Any] = {
+                "p_buy": float(pb.group(1)),
+                "p_hold": float(ph.group(1)),
+                "p_sell": float(ps.group(1)),
+            }
+            sc = re.search(r'"setup_score"\s*:\s*([0-9]*\.?[0-9]+)', cleaned)
+            bh = re.search(r'"p_breakout_holds"\s*:\s*([0-9]*\.?[0-9]+)', cleaned)
+            rat = re.search(r'"rationale"\s*:\s*"([^"]*)', cleaned)
+            if sc:
+                recovered["setup_score"] = float(sc.group(1))
+            if bh:
+                recovered["p_breakout_holds"] = float(bh.group(1))
+            if rat:
+                recovered["rationale"] = rat.group(1).strip()
+            return recovered
         return None
 
     def is_available(self) -> bool:
@@ -423,11 +444,12 @@ class OllamaChartJudge:
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 4096 if is_vision else 2048,
-                "num_predict": 1024 if is_qwen3_vl else (320 if is_vision else 180),
+                "num_predict": 1024 if is_qwen3_vl else 512,
             },
         }
         if not is_vision:
             req_obj["think"] = False
+        if not is_qwen3_vl:
             req_obj["format"] = "json"
         body = json.dumps(req_obj).encode("utf-8")
 

@@ -193,5 +193,17 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertIsNone(OllamaChartJudge._extract_json_object(""))
 
 
+
+    def test_ollama_recovers_truncated_json_output(self):
+        from model.decision_engine import OllamaChartJudge
+
+        truncated = '{"p_buy": 0.42, "p_hold": 0.38, "p_sell": 0.20, "setup_score": 3.1, "rationale": "Consolidating near 50 SMA'
+        parsed = OllamaChartJudge._extract_json_object(truncated)
+        self.assertIsNotNone(parsed)
+        self.assertAlmostEqual(parsed["p_buy"], 0.42, places=2)
+        self.assertAlmostEqual(parsed["p_sell"], 0.20, places=2)
+        self.assertIn("Consolidating", parsed["rationale"])
+
+
 if __name__ == "__main__":
     unittest.main()
