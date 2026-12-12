@@ -179,7 +179,7 @@ class TestDecisionEngine(unittest.TestCase):
         ]
         judge = OllamaChartJudge(model="qwen3.5:8b")
         self.assertEqual(judge.resolve_model(installed, prefer_vision=False), "qwen3:8b")
-        self.assertEqual(judge.resolve_model(installed, prefer_vision=True), "qwen3-vl:8b")
+        self.assertEqual(judge.resolve_model(installed, prefer_vision=True), "qwen2.5vl:7b")
 
 
 

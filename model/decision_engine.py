@@ -294,7 +294,7 @@ class OllamaChartJudge:
         lower_map = {m.lower(): m for m in models}
 
         if prefer_vision:
-            for exact in ("qwen3-vl:8b", "qwen2.5vl:7b", "qwen3-vl:latest", "qwen2.5vl:latest"):
+            for exact in ("qwen2.5vl:7b", "qwen2.5vl:latest", "qwen3-vl:8b", "qwen3-vl:latest"):
                 if exact in lower_map:
                     return lower_map[exact]
             # Any compact VL model without 16k/24k suffix
@@ -403,10 +403,10 @@ class OllamaChartJudge:
         if is_vision and chart_image_b64:
             user_msg["images"] = [chart_image_b64]
 
+        is_qwen3_vl = is_vision and "qwen3" in chosen_model.lower()
         req_obj: Dict[str, Any] = {
             "model": chosen_model,
             "stream": False,
-            "think": False,
             "keep_alive": "15m",
             "messages": [
                 {
@@ -423,11 +423,11 @@ class OllamaChartJudge:
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 4096 if is_vision else 2048,
-                "num_predict": 400 if is_vision else 180,
+                "num_predict": 1024 if is_qwen3_vl else (320 if is_vision else 180),
             },
         }
-        # Omit constrained format="json" on vision models where qwen3-vl can emit empty content
         if not is_vision:
+            req_obj["think"] = False
             req_obj["format"] = "json"
         body = json.dumps(req_obj).encode("utf-8")
 

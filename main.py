@@ -100,8 +100,11 @@ if __name__ == "__main__":
     except Exception as e:
         import traceback
         err_msg = traceback.format_exc()
-        with open("crash_log.txt", "w", encoding="utf-8") as f:
-            f.write(err_msg)
+        try:
+            with open("crash_log.txt", "w", encoding="utf-8") as f:
+                f.write(err_msg)
+        except Exception:
+            pass
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(0, "Fatal Startup Error:\n\n" + err_msg, "NEPSE Screener Error", 0x10)
