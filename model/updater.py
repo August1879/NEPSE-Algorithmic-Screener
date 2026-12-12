@@ -158,13 +158,15 @@ if "%ERRORLEVEL%"=="0" (
 echo Applying update...
 timeout /t 2 /nobreak > nul
 
-REM Remove stale _internal binaries to prevent mixed DLL/PYD import errors
-if exist "{app_dir}\\_internal" (
-    rmdir /S /Q "{app_dir}\\_internal"
-    timeout /t 1 /nobreak > nul
-)
+REM Ensure any lingering QtWebEngineProcess child releases locks on _internal
+taskkill /F /IM QtWebEngineProcess.exe >nul 2>&1
+timeout /t 2 /nobreak > nul
 
-xcopy /E /Y /I "{source_dir}" "{app_dir}" > nul
+REM Mirror updated files cleanly with automatic retries on transient Windows/AV locks
+robocopy "{source_dir}" "{app_dir}" /MIR /R:5 /W:2 /NFL /NDL /NJH /NJS >nul
+if %ERRORLEVEL% GEQ 8 (
+    xcopy /E /Y /I "{source_dir}" "{app_dir}" > nul
+)
 if exist "{staging_dir}" rmdir /S /Q "{staging_dir}"
 if exist "{zip_path}" del /F /Q "{zip_path}"
 
