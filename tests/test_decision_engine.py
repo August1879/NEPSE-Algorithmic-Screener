@@ -165,5 +165,22 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertIn("Strong breakout", pkt.ollama_details["rationale"])
 
 
+
+    def test_ollama_prefers_fast_qwen3_and_compact_vision_model(self):
+        from model.decision_engine import OllamaChartJudge
+
+        installed = [
+            "qwen2.5vl:7b",
+            "qwen3-vl-16k:latest",
+            "qwen3-vl:8b",
+            "qwen3-8b-16k:latest",
+            "qwen3-8b-24k:latest",
+            "qwen3:8b",
+        ]
+        judge = OllamaChartJudge(model="qwen3.5:8b")
+        self.assertEqual(judge.resolve_model(installed, prefer_vision=False), "qwen3:8b")
+        self.assertEqual(judge.resolve_model(installed, prefer_vision=True), "qwen3-vl:8b")
+
+
 if __name__ == "__main__":
     unittest.main()

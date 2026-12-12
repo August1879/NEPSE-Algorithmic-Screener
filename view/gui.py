@@ -58,14 +58,20 @@ if PYQT_GUI_AVAILABLE:
         decision_ready = pyqtSignal(object)
         error_occurred = pyqtSignal(str)
 
-        def __init__(self, controller, symbol: str):
+        def __init__(self, controller, symbol: str, chart_image_b64: Optional[str] = None):
             super().__init__()
             self.controller = controller
             self.symbol = symbol
+            self.chart_image_b64 = chart_image_b64
 
         def run(self):
             try:
-                pkt = self.controller.evaluate_decision(self.symbol, use_ollama=True, log_to_ledger=True)
+                pkt = self.controller.evaluate_decision(
+                    self.symbol,
+                    use_ollama=True,
+                    log_to_ledger=True,
+                    chart_image_b64=self.chart_image_b64,
+                )
                 self.decision_ready.emit(pkt)
             except Exception as e:
                 self.error_occurred.emit(str(e))
@@ -358,15 +364,25 @@ class NepseScreenerMainWindow(QMainWindow):
         prob_col.addWidget(self.decision_meta_lbl)
         dec_lay.addLayout(prob_col, stretch=1)
 
-        self.ollama_btn = QPushButton("Ask Qwen 3.5 (Ollama)")
-        self.ollama_btn.setToolTip("Blend local Ollama qwen3.5:8b judgment with calibrated NEPSE probabilities")
+        self.ollama_btn = QPushButton("Ask Qwen3 (Fast)")
+        self.ollama_btn.setToolTip("Blend local Ollama qwen3:8b judgment with calibrated NEPSE probabilities")
         self.ollama_btn.setStyleSheet(
-            "QPushButton { background-color: #1f3a5f; color: #79c0ff; border: 1px solid #388bfd; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: bold; }"
+            "QPushButton { background-color: #1f3a5f; color: #79c0ff; border: 1px solid #388bfd; border-radius: 5px; padding: 5px 9px; font-size: 11px; font-weight: bold; }"
             "QPushButton:hover { background-color: #264d80; }"
             "QPushButton:disabled { background-color: #21262d; color: #6e7681; border-color: #30363d; }"
         )
-        self.ollama_btn.clicked.connect(self._handle_ask_ollama)
+        self.ollama_btn.clicked.connect(lambda: self._handle_ask_ollama(vision=False))
         dec_lay.addWidget(self.ollama_btn)
+
+        self.vision_btn = QPushButton("Vision Chart")
+        self.vision_btn.setToolTip("Send the live candlestick chart image to local Ollama qwen3-vl:8b for visual pattern analysis")
+        self.vision_btn.setStyleSheet(
+            "QPushButton { background-color: #2a1f4a; color: #d2a8ff; border: 1px solid #8957e5; border-radius: 5px; padding: 5px 9px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #3b2b66; }"
+            "QPushButton:disabled { background-color: #21262d; color: #6e7681; border-color: #30363d; }"
+        )
+        self.vision_btn.clicked.connect(lambda: self._handle_ask_ollama(vision=True))
+        dec_lay.addWidget(self.vision_btn)
 
         self.retrain_btn = QPushButton("Retrain ML")
         self.retrain_btn.setToolTip("Walk-forward retrain calibrated probabilities on latest NEPSE EOD cache")
@@ -1007,30 +1023,60 @@ class NepseScreenerMainWindow(QMainWindow):
         except Exception as e:
             logger.warning("Decision banner update failed for %s: %s", symbol, e)
 
-    def _handle_ask_ollama(self):
+    def _capture_chart_png_b64(self, symbol: str) -> Optional[str]:
+        import io
+        import base64
+        try:
+            # Ensure Matplotlib canvas has the current symbol plotted even if TradingView tab is active
+            if self.chart_stack.currentWidget() != self.canvas:
+                df = self.controller.get_historical_data(symbol)
+                if df is not None and not df.empty:
+                    self.canvas.plot_stock(symbol, df)
+            buf = io.BytesIO()
+            self.canvas.fig.savefig(buf, format="png", dpi=96, facecolor=self.canvas.fig.get_facecolor())
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception as e:
+            logger.warning("Chart image capture failed for %s: %s", symbol, e)
+            return None
+
+    def _handle_ask_ollama(self, vision: bool = False):
         if not self.selected_symbol:
-            self.status_bar.showMessage("Select a stock first to run Qwen 3.5 AI Judge.", 4000)
+            self.status_bar.showMessage("Select a stock first to run Qwen AI Judge.", 4000)
             return
         sym = self.selected_symbol
+        chart_b64 = self._capture_chart_png_b64(sym) if vision else None
+        mode_lbl = "Qwen3-VL Vision (qwen3-vl:8b)" if vision else "Qwen3 Fast (qwen3:8b)"
+
         self.ollama_btn.setEnabled(False)
-        self.ollama_btn.setText("Analyzing...")
+        self.vision_btn.setEnabled(False)
+        if vision:
+            self.vision_btn.setText("Reading Chart...")
+        else:
+            self.ollama_btn.setText("Analyzing...")
+
         self.ollama_panel.setStyleSheet(
             "QFrame { background-color: #0d1b2a; border: 1px solid #388bfd; border-radius: 7px; padding: 6px; }"
         )
-        self.ollama_status_lbl.setText(f"Running Local Ollama (qwen3.5:8b) on {sym}...")
-        self.ollama_diff_lbl.setText("Evaluating chart structure, NEPSE news, fundamentals, floorsheet broker metrics & past lessons...")
-        self.ollama_reason_lbl.setText("First run after PC boot may take 20-60s while Ollama loads the 8B model into RAM/VRAM.")
+        self.ollama_status_lbl.setText(f"Running Local {mode_lbl} on {sym}...")
+        self.ollama_diff_lbl.setText(
+            "Visually inspecting candlestick chart image + features, news, fundamentals & floorsheet..."
+            if vision
+            else "Evaluating chart features, NEPSE news, fundamentals, floorsheet broker metrics & past lessons..."
+        )
+        self.ollama_reason_lbl.setText("First run after PC boot may take 15-45s while Ollama loads the model into VRAM/RAM.")
         self.ollama_panel.setVisible(True)
-        self.status_bar.showMessage(f"Querying local Ollama (qwen3.5:8b) for {sym}...", 8000)
+        self.status_bar.showMessage(f"Querying local {mode_lbl} for {sym}...", 8000)
 
-        self._ollama_worker = OllamaDecisionWorker(self.controller, sym)
+        self._ollama_worker = OllamaDecisionWorker(self.controller, sym, chart_image_b64=chart_b64)
         self._ollama_worker.decision_ready.connect(self._on_ollama_decision_ready)
         self._ollama_worker.error_occurred.connect(self._on_ollama_decision_error)
         self._ollama_worker.start()
 
     def _on_ollama_decision_ready(self, pkt):
         self.ollama_btn.setEnabled(True)
-        self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
+        self.ollama_btn.setText("Ask Qwen3 (Fast)")
+        self.vision_btn.setEnabled(True)
+        self.vision_btn.setText("Vision Chart")
         if self.selected_symbol and pkt and pkt.symbol != self.selected_symbol:
             return
         self._apply_decision_packet(pkt)
@@ -1049,7 +1095,8 @@ class NepseScreenerMainWindow(QMainWindow):
             self.ollama_panel.setStyleSheet(
                 "QFrame { background-color: #0d2318; border: 1px solid #2ea043; border-radius: 7px; padding: 6px; }"
             )
-            self.ollama_status_lbl.setText(f"Qwen 3.5 ({model_used}) Verified{lat_txt}  •  Blended into {pkt.symbol}")
+            mode_tag = "Vision Chart" if details.get("mode") == "vision" else "Fast Text"
+            self.ollama_status_lbl.setText(f"Ollama {mode_tag} ({model_used}) Verified{lat_txt}  •  Blended into {pkt.symbol}")
             self.ollama_diff_lbl.setText(
                 f"ML Only: BUY {bp.get('BUY',0)*100:.1f}% / HOLD {bp.get('HOLD',0)*100:.1f}% / SELL {bp.get('SELL',0)*100:.1f}%   →   "
                 f"Qwen Raw: BUY {rp.get('BUY',0)*100:.1f}% / HOLD {rp.get('HOLD',0)*100:.1f}% / SELL {rp.get('SELL',0)*100:.1f}%   →   "
@@ -1076,7 +1123,9 @@ class NepseScreenerMainWindow(QMainWindow):
 
     def _on_ollama_decision_error(self, err: str):
         self.ollama_btn.setEnabled(True)
-        self.ollama_btn.setText("Ask Qwen 3.5 (Ollama)")
+        self.ollama_btn.setText("Ask Qwen3 (Fast)")
+        self.vision_btn.setEnabled(True)
+        self.vision_btn.setText("Vision Chart")
         self.ollama_panel.setStyleSheet(
             "QFrame { background-color: #2d1418; border: 1px solid #f85149; border-radius: 7px; padding: 6px; }"
         )

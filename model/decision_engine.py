@@ -279,16 +279,48 @@ class OllamaChartJudge:
         except Exception:
             return []
 
-    def resolve_model(self, installed: Optional[List[str]] = None) -> str:
-        """Resolves the best matching local Ollama model tag (e.g. qwen3.5:8b / qwen3.5:latest)."""
+    def resolve_model(self, installed: Optional[List[str]] = None, prefer_vision: bool = False) -> str:
+        """
+        Resolves the best matching local Ollama model tag:
+          - Text mode (`prefer_vision=False`): prefers fast standard tags (`qwen3.5:8b`, `qwen3:8b`)
+            and avoids heavy `-16k`/`-24k` or `-vl` variants.
+          - Vision mode (`prefer_vision=True`): prefers compact vision tags (`qwen3-vl:8b`, `qwen2.5vl:7b`)
+            and avoids heavy `-16k`/`-24k` variants.
+        """
         models = installed if installed is not None else self.list_installed_models()
         if not models:
-            return self.model
-        if self.model in models:
-            return self.model
+            return "qwen3-vl:8b" if prefer_vision else self.model
         lower_map = {m.lower(): m for m in models}
-        if self.model.lower() in lower_map:
-            return lower_map[self.model.lower()]
+
+        if prefer_vision:
+            for exact in ("qwen3-vl:8b", "qwen2.5vl:7b", "qwen3-vl:latest", "qwen2.5vl:latest"):
+                if exact in lower_map:
+                    return lower_map[exact]
+            # Any compact VL model without 16k/24k suffix
+            for m in models:
+                ml = m.lower()
+                if "vl" in ml and "16k" not in ml and "24k" not in ml:
+                    return m
+            for m in models:
+                if "vl" in m.lower():
+                    return m
+            return models[0]
+
+        # Fast text mode: exact preferred tags first
+        for exact in (self.model.lower(), "qwen3:8b", "qwen3.5:latest", "qwen3:latest", "qwen2.5:7b"):
+            if exact in lower_map:
+                return lower_map[exact]
+        # Any non-VL, non-16k/24k qwen model
+        for prefix in ("qwen3.5", "qwen3", "qwen"):
+            for m in models:
+                ml = m.lower()
+                if ml.startswith(prefix) and "vl" not in ml and "16k" not in ml and "24k" not in ml:
+                    return m
+        # Fallback to any non-VL qwen model, then any qwen model
+        for prefix in ("qwen3.5", "qwen3", "qwen"):
+            for m in models:
+                if m.lower().startswith(prefix) and "vl" not in m.lower():
+                    return m
         for prefix in ("qwen3.5", "qwen3", "qwen"):
             for m in models:
                 if m.lower().startswith(prefix):
@@ -311,7 +343,9 @@ class OllamaChartJudge:
         fundamentals: Optional[Dict[str, Any]] = None,
         floorsheet: Optional[Dict[str, Any]] = None,
         recent_lessons: Optional[List[str]] = None,
+        chart_image_b64: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
+        is_vision = bool(chart_image_b64)
         prompt_payload = {
             "symbol": symbol,
             "market": "NEPSE",
@@ -321,17 +355,28 @@ class OllamaChartJudge:
             "recent_headlines": (headlines or [])[:5],
             "past_failure_lessons": (recent_lessons or [])[:3],
             "task": (
-                "Return calibrated swing trading probabilities p_buy, p_hold, p_sell "
-                "(non-negative, summing to 1.0), setup_score (1 to 5), and "
-                "p_breakout_holds (0 to 1) for the next 5-10 NEPSE trading sessions. "
-                "Explicitly penalize bull traps, wash-trade broker concentration, "
-                "pump exhaustion, and repeated past failure patterns."
+                "Inspect the attached candlestick chart image (support/resistance, trendlines, wicks, "
+                "bull/bear traps, volume surges) together with the numerical features and return "
+                "calibrated swing probabilities p_buy, p_hold, p_sell (summing to 1.0), setup_score (1-5), "
+                "p_breakout_holds (0-1), and concise visual rationale."
+                if is_vision
+                else (
+                    "Return calibrated swing trading probabilities p_buy, p_hold, p_sell "
+                    "(non-negative, summing to 1.0), setup_score (1 to 5), and "
+                    "p_breakout_holds (0 to 1) for the next 5-10 NEPSE trading sessions. "
+                    "Explicitly penalize bull traps, wash-trade broker concentration, "
+                    "pump exhaustion, and repeated past failure patterns."
+                )
             ),
         }
         self.last_error = None
         self.last_latency_sec = None
-        chosen_model = self._resolved_model or self.resolve_model()
+        chosen_model = self.resolve_model(prefer_vision=is_vision)
         self.last_model_used = chosen_model
+
+        user_msg: Dict[str, Any] = {"role": "user", "content": json.dumps(prompt_payload)}
+        if is_vision and chart_image_b64:
+            user_msg["images"] = [chart_image_b64]
 
         body = json.dumps(
             {
@@ -344,17 +389,17 @@ class OllamaChartJudge:
                     {
                         "role": "system",
                         "content": (
-                            "You are a quantitative NEPSE swing classifier. "
+                            "You are a quantitative NEPSE swing chart classifier. "
                             "Return ONLY compact JSON with keys: p_buy, p_hold, p_sell "
                             "(numbers summing to 1.0), setup_score (1-5), p_breakout_holds (0-1), "
-                            "and rationale (max 25 words)."
+                            "and rationale (max 30 words)."
                         ),
                     },
-                    {"role": "user", "content": json.dumps(prompt_payload)},
+                    user_msg,
                 ],
                 "options": {
                     "temperature": 0.1,
-                    "num_ctx": 2048,
+                    "num_ctx": 2560 if is_vision else 2048,
                     "num_predict": 180,
                 },
             }
@@ -532,6 +577,7 @@ class NepseDecisionEngine:
         fundamentals: Optional[Dict[str, Any]] = None,
         floorsheet: Optional[Dict[str, Any]] = None,
         recent_lessons: Optional[List[str]] = None,
+        chart_image_b64: Optional[str] = None,
     ) -> DecisionPacket:
         if df is None or df.empty:
             empty_action = ChoiceResult.from_probabilities({"BUY": 0.0, "HOLD": 1.0, "SELL": 0.0})
@@ -597,6 +643,7 @@ class NepseDecisionEngine:
                     fundamentals=fundamentals,
                     floorsheet=floorsheet,
                     recent_lessons=recent_lessons,
+                    chart_image_b64=chart_image_b64,
                 )
                 model_used = self.ollama_judge.last_model_used or self.ollama_judge.model
                 latency = self.ollama_judge.last_latency_sec
@@ -616,6 +663,7 @@ class NepseDecisionEngine:
                     backend = f"{backend}+ollama({model_used})"
                     ollama_details = {
                         "status": "ok",
+                        "mode": "vision" if chart_image_b64 else "text",
                         "model": model_used,
                         "latency_sec": latency,
                         "weight": w,

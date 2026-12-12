@@ -248,6 +248,7 @@ class AppController:
         symbol: str,
         use_ollama: bool = False,
         log_to_ledger: bool = False,
+        chart_image_b64: Optional[str] = None,
     ) -> DecisionPacket:
         """
         Runs the Jev-style probabilistic decision engine on a symbol's chart
@@ -291,6 +292,7 @@ class AppController:
             fundamentals=fundamentals,
             floorsheet=floorsheet,
             recent_lessons=recent_lessons,
+            chart_image_b64=chart_image_b64,
         )
 
         if (log_to_ledger or use_ollama) and df is not None and not df.empty:
