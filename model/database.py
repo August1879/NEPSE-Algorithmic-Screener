@@ -174,6 +174,75 @@ class DatabaseManager:
                 "CREATE INDEX IF NOT EXISTS idx_decision_ledger_sym_date ON decision_ledger(symbol, decision_date);"
             )
 
+
+            # Company Fundamentals (EPS, P/E, P/B, Book Value, Dividends) - Step 5
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS fundamentals (
+                    symbol TEXT NOT NULL,
+                    updated_date TEXT NOT NULL,
+                    eps REAL,
+                    pe_ratio REAL,
+                    pb_ratio REAL,
+                    book_value REAL,
+                    market_cap REAL,
+                    paid_up_capital REAL,
+                    dividend_pct REAL,
+                    bonus_pct REAL,
+                    roe REAL,
+                    sector TEXT,
+                    source TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (symbol, updated_date)
+                );
+            """)
+
+            # Daily Floorsheet Broker Concentration & Manipulation Metrics - Step 5
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS floorsheet_summary (
+                    symbol TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    total_trades INTEGER,
+                    total_qty REAL,
+                    total_amount REAL,
+                    top_buyer_broker TEXT,
+                    top_buyer_qty REAL,
+                    top_buyer_share_pct REAL,
+                    top_seller_broker TEXT,
+                    top_seller_qty REAL,
+                    top_seller_share_pct REAL,
+                    top3_buyer_concentration_pct REAL,
+                    top3_seller_concentration_pct REAL,
+                    net_smart_money_ratio REAL,
+                    wash_trade_flag INTEGER DEFAULT 0,
+                    manipulation_risk_score REAL DEFAULT 0.0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (symbol, date)
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_floorsheet_sym_date ON floorsheet_summary(symbol, date);")
+
+            # Swing Post-Mortem Failure Lessons - Step 5
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS failure_lessons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ledger_id INTEGER UNIQUE,
+                    symbol TEXT NOT NULL,
+                    decision_date TEXT NOT NULL,
+                    predicted_action TEXT NOT NULL,
+                    actual_outcome TEXT NOT NULL,
+                    return_5d_pct REAL,
+                    root_cause_tag TEXT NOT NULL,
+                    trap_signals_json TEXT,
+                    news_context TEXT,
+                    psych_context TEXT,
+                    broker_context TEXT,
+                    fundamentals_context TEXT,
+                    lesson_summary TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_failure_lessons_sym ON failure_lessons(symbol, decision_date);")
+
             conn.commit()
 
     def register_tickers(self, symbols: List[str]):
@@ -615,3 +684,194 @@ class DatabaseManager:
             "hit_rate": hit_rate,
             "brier_score": brier_score,
         }
+
+    # ------------------------------------------------------------------
+    # Step 5: Fundamentals, Floorsheet Broker Metrics & Failure Lessons
+    # ------------------------------------------------------------------
+
+    def upsert_fundamentals(self, records: List[Dict[str, Any]]) -> int:
+        if not records:
+            return 0
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            for r in records:
+                cursor.execute(
+                    """
+                    INSERT OR REPLACE INTO fundamentals (
+                        symbol, updated_date, eps, pe_ratio, pb_ratio, book_value,
+                        market_cap, paid_up_capital, dividend_pct, bonus_pct, roe, sector, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(r["symbol"]).upper().strip(),
+                        str(r["updated_date"]),
+                        r.get("eps"),
+                        r.get("pe_ratio"),
+                        r.get("pb_ratio"),
+                        r.get("book_value"),
+                        r.get("market_cap"),
+                        r.get("paid_up_capital"),
+                        r.get("dividend_pct"),
+                        r.get("bonus_pct"),
+                        r.get("roe"),
+                        r.get("sector"),
+                        r.get("source", "MeroLagani"),
+                    ),
+                )
+            conn.commit()
+        return len(records)
+
+    def get_latest_fundamentals(self, symbol: str) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM fundamentals WHERE symbol = ? ORDER BY updated_date DESC LIMIT 1",
+                (symbol.upper().strip(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_floorsheet_summary(self, records: List[Dict[str, Any]]) -> int:
+        if not records:
+            return 0
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            for r in records:
+                cursor.execute(
+                    """
+                    INSERT OR REPLACE INTO floorsheet_summary (
+                        symbol, date, total_trades, total_qty, total_amount,
+                        top_buyer_broker, top_buyer_qty, top_buyer_share_pct,
+                        top_seller_broker, top_seller_qty, top_seller_share_pct,
+                        top3_buyer_concentration_pct, top3_seller_concentration_pct,
+                        net_smart_money_ratio, wash_trade_flag, manipulation_risk_score
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(r["symbol"]).upper().strip(),
+                        str(r["date"]),
+                        int(r.get("total_trades", 0)),
+                        float(r.get("total_qty", 0.0)),
+                        float(r.get("total_amount", 0.0)),
+                        str(r.get("top_buyer_broker", "")),
+                        float(r.get("top_buyer_qty", 0.0)),
+                        float(r.get("top_buyer_share_pct", 0.0)),
+                        str(r.get("top_seller_broker", "")),
+                        float(r.get("top_seller_qty", 0.0)),
+                        float(r.get("top_seller_share_pct", 0.0)),
+                        float(r.get("top3_buyer_concentration_pct", 0.0)),
+                        float(r.get("top3_seller_concentration_pct", 0.0)),
+                        float(r.get("net_smart_money_ratio", 0.0)),
+                        int(r.get("wash_trade_flag", 0)),
+                        float(r.get("manipulation_risk_score", 0.0)),
+                    ),
+                )
+            conn.commit()
+        return len(records)
+
+    def get_latest_floorsheet(self, symbol: str, as_of_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            if as_of_date:
+                row = conn.execute(
+                    "SELECT * FROM floorsheet_summary WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT 1",
+                    (symbol.upper().strip(), str(as_of_date)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM floorsheet_summary WHERE symbol = ? ORDER BY date DESC LIMIT 1",
+                    (symbol.upper().strip(),),
+                ).fetchone()
+            return dict(row) if row else None
+
+    def get_psychology_on_date(self, date_str: str) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM market_psychology WHERE date <= ? ORDER BY date DESC LIMIT 1",
+                (str(date_str),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_news_around_date(self, date_str: str, window_days: int = 5, limit: int = 5) -> List[str]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT title FROM daily_news
+                WHERE date >= ? AND date <= date(?, '+' || ? || ' days')
+                ORDER BY date DESC LIMIT ?
+                """,
+                (str(date_str), str(date_str), int(window_days), int(limit)),
+            ).fetchall()
+            return [str(r["title"]) for r in rows if r["title"]]
+
+    def get_unautopsied_failed_decisions(self, limit: int = 30) -> List[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT dl.*
+                FROM decision_ledger dl
+                LEFT JOIN failure_lessons fl ON fl.ledger_id = dl.id
+                WHERE dl.outcome_label IS NOT NULL
+                  AND dl.action IN ('BUY', 'SELL')
+                  AND dl.action != dl.outcome_label
+                  AND fl.id IS NULL
+                ORDER BY dl.decision_date DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_failure_lesson(
+        self,
+        ledger_id: int,
+        symbol: str,
+        decision_date: str,
+        predicted_action: str,
+        actual_outcome: str,
+        return_5d_pct: float,
+        root_cause_tag: str,
+        trap_signals_json: str,
+        news_context: str,
+        psych_context: str,
+        broker_context: str,
+        fundamentals_context: str,
+        lesson_summary: str,
+    ) -> None:
+        with self._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO failure_lessons (
+                    ledger_id, symbol, decision_date, predicted_action, actual_outcome,
+                    return_5d_pct, root_cause_tag, trap_signals_json, news_context,
+                    psych_context, broker_context, fundamentals_context, lesson_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(ledger_id),
+                    symbol.upper().strip(),
+                    str(decision_date),
+                    str(predicted_action),
+                    str(actual_outcome),
+                    float(return_5d_pct),
+                    str(root_cause_tag),
+                    str(trap_signals_json),
+                    str(news_context),
+                    str(psych_context),
+                    str(broker_context),
+                    str(fundamentals_context),
+                    str(lesson_summary),
+                ),
+            )
+            conn.commit()
+
+    def get_recent_failure_lessons(self, symbol: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            if symbol:
+                rows = conn.execute(
+                    "SELECT * FROM failure_lessons WHERE symbol = ? ORDER BY decision_date DESC, id DESC LIMIT ?",
+                    (symbol.upper().strip(), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM failure_lessons ORDER BY decision_date DESC, id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]

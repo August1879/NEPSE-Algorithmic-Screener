@@ -271,12 +271,26 @@ class AppController:
             except Exception:
                 headlines = []
 
+        fundamentals = None
+        floorsheet = None
+        recent_lessons: List[str] = []
+        try:
+            fundamentals = self.db.get_latest_fundamentals(symbol)
+            floorsheet = self.db.get_latest_floorsheet(symbol)
+            lesson_rows = self.db.get_recent_failure_lessons(symbol=symbol, limit=3)
+            recent_lessons = [r.get("lesson_summary", "") for r in lesson_rows if r.get("lesson_summary")]
+        except Exception:
+            pass
+
         pkt = self.decision_engine.evaluate(
             symbol,
             df,
             psychology=psychology,
             headlines=headlines,
             use_ollama=use_ollama,
+            fundamentals=fundamentals,
+            floorsheet=floorsheet,
+            recent_lessons=recent_lessons,
         )
 
         if (log_to_ledger or use_ollama) and df is not None and not df.empty:
@@ -332,3 +346,34 @@ class AppController:
         )
         self.decision_engine.ml_predictor = model.predict_proba_dict
         return dict(model.metrics)
+
+    def sync_floorsheet_and_fundamentals(self, symbol: Optional[str] = None) -> Dict[str, Any]:
+        """Scrapes daily NEPSE floorsheet broker metrics and optional symbol fundamentals."""
+        from model.fundamentals_floorsheet_scraper import (
+            NepseFloorsheetScraper,
+            NepseFundamentalsScraper,
+        )
+
+        fs_scraper = NepseFloorsheetScraper(self.db)
+        fs_count, fs_msg = fs_scraper.scrape_and_save_floorsheet()
+
+        fund_record = None
+        if symbol:
+            fund_scraper = NepseFundamentalsScraper(self.db)
+            fund_record = fund_scraper.fetch_symbol_fundamentals(symbol)
+
+        return {
+            "floorsheet_count": fs_count,
+            "floorsheet_msg": fs_msg,
+            "fundamentals_updated": fund_record is not None,
+        }
+
+    def run_swing_postmortem(self, use_ollama: bool = False) -> Dict[str, Any]:
+        """Grades past swing predictions and runs failure autopsies into failure_lessons."""
+        from model.postmortem_engine import SwingPostMortemEngine
+
+        pm = SwingPostMortemEngine(
+            self.db,
+            ollama_judge=getattr(self.decision_engine, "ollama_judge", None),
+        )
+        return pm.run_autopsy(use_ollama=use_ollama)

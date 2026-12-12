@@ -87,6 +87,24 @@ if PYQT_GUI_AVAILABLE:
             except Exception as e:
                 self.error_occurred.emit(str(e))
 
+    class PostMortemWorker(QThread):
+        autopsy_finished = pyqtSignal(dict)
+        error_occurred = pyqtSignal(str)
+
+        def __init__(self, controller, symbol: Optional[str] = None):
+            super().__init__()
+            self.controller = controller
+            self.symbol = symbol
+
+        def run(self):
+            try:
+                sync_res = self.controller.sync_floorsheet_and_fundamentals(symbol=self.symbol)
+                pm_res = self.controller.run_swing_postmortem(use_ollama=False)
+                pm_res["sync"] = sync_res
+                self.autopsy_finished.emit(pm_res)
+            except Exception as e:
+                self.error_occurred.emit(str(e))
+
 
 class NepseScreenerMainWindow(QMainWindow):
     def __init__(self, controller):
@@ -100,6 +118,7 @@ class NepseScreenerMainWindow(QMainWindow):
         self.web_view = None
         self._ollama_worker = None
         self._retrain_worker = None
+        self._postmortem_worker = None
         self._init_ui()
 
         # Timer for updating live NPT clock & market status
@@ -358,6 +377,16 @@ class NepseScreenerMainWindow(QMainWindow):
         )
         self.retrain_btn.clicked.connect(self._handle_retrain_ml)
         dec_lay.addWidget(self.retrain_btn)
+
+        self.autopsy_btn = QPushButton("Autopsy")
+        self.autopsy_btn.setToolTip("Sync floorsheet/fundamentals, grade past swing calls, and log failure lessons")
+        self.autopsy_btn.setStyleSheet(
+            "QPushButton { background-color: #21262d; color: #f0b429; border: 1px solid #30363d; border-radius: 5px; padding: 5px 9px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #30363d; border-color: #f0b429; }"
+            "QPushButton:disabled { color: #6e7681; }"
+        )
+        self.autopsy_btn.clicked.connect(self._handle_run_autopsy)
+        dec_lay.addWidget(self.autopsy_btn)
         right_col.addWidget(self.decision_card)
 
         self.chart_stack = QStackedWidget()
@@ -921,8 +950,11 @@ class NepseScreenerMainWindow(QMainWindow):
             if pkt.nouls:
                 tr_p = pkt.nouls.get("trend_aligned")
                 bk_p = pkt.nouls.get("breakout_valid")
+                trap_p = pkt.nouls.get("trap_or_manipulation_risk")
                 if tr_p and bk_p:
                     nouls_txt = f"  •  Trend {tr_p.probability*100:.0f}%  •  Breakout {bk_p.probability*100:.0f}%"
+                if trap_p and trap_p.probability >= 0.35:
+                    nouls_txt += f"  •  Trap Risk {trap_p.probability*100:.0f}%"
             self.decision_meta_lbl.setText(
                 f"Score: {score.score:.2f}/5 ({score.rubric_label})  •  Engine: {pkt.backend}{nouls_txt}"
             )
@@ -999,6 +1031,36 @@ class NepseScreenerMainWindow(QMainWindow):
         self.retrain_btn.setEnabled(True)
         self.retrain_btn.setText("Retrain ML")
         self.status_bar.showMessage(f"ML retrain failed: {err}", 6000)
+
+    def _handle_run_autopsy(self):
+        self.autopsy_btn.setEnabled(False)
+        self.autopsy_btn.setText("Auditing...")
+        self.status_bar.showMessage("Syncing floorsheet/fundamentals & grading past swing calls...", 6000)
+        self._postmortem_worker = PostMortemWorker(self.controller, symbol=self.selected_symbol)
+        self._postmortem_worker.autopsy_finished.connect(self._on_autopsy_finished)
+        self._postmortem_worker.error_occurred.connect(self._on_autopsy_error)
+        self._postmortem_worker.start()
+
+    def _on_autopsy_finished(self, res: dict):
+        self.autopsy_btn.setEnabled(True)
+        self.autopsy_btn.setText("Autopsy")
+        stats = res.get("ledger_stats", {})
+        resolved = stats.get("resolved_count", 0)
+        hr = stats.get("hit_rate")
+        hr_txt = f"{hr*100:.1f}%" if hr is not None else "N/A"
+        autopsied = res.get("newly_autopsied", 0)
+        fs_cnt = res.get("sync", {}).get("floorsheet_count", 0)
+        self.status_bar.showMessage(
+            f"Autopsy done: {resolved} graded (hit {hr_txt}), {autopsied} new failure lessons, {fs_cnt} floorsheet tickers.",
+            9000,
+        )
+        if self.selected_symbol:
+            self._update_decision_banner(self.selected_symbol)
+
+    def _on_autopsy_error(self, err: str):
+        self.autopsy_btn.setEnabled(True)
+        self.autopsy_btn.setText("Autopsy")
+        self.status_bar.showMessage(f"Autopsy failed: {err}", 6000)
 
     def _populate_psychology_tab(self):
         """Populates Market Psychology & Breadth cards and historical table."""

@@ -33,6 +33,11 @@ jobs:
         run: |
           python main.py --schedule --interval 1 --stop-on-close
 
+      - name: Scrape Floorsheet & Run Swing Post-Mortem Autopsy
+        if: always()
+        run: |
+          python -c "from controller.controller import AppController; c = AppController(); print(c.sync_floorsheet_and_fundamentals()); print(c.run_swing_postmortem())" || echo "Warning: Floorsheet/post-mortem skipped (non-fatal)"
+
       - name: Retrain Walk-Forward Calibrated NEPSE Probability Model
         if: always()
         run: |

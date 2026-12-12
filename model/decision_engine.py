@@ -302,16 +302,24 @@ class OllamaChartJudge:
         symbol: str,
         features: Dict[str, float],
         headlines: Optional[List[str]] = None,
+        fundamentals: Optional[Dict[str, Any]] = None,
+        floorsheet: Optional[Dict[str, Any]] = None,
+        recent_lessons: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         prompt_payload = {
             "symbol": symbol,
             "market": "NEPSE",
             "features": features,
+            "fundamentals": fundamentals or {},
+            "floorsheet_broker_summary": floorsheet or {},
             "recent_headlines": (headlines or [])[:5],
+            "past_failure_lessons": (recent_lessons or [])[:3],
             "task": (
-                "Return calibrated trading probabilities p_buy, p_hold, p_sell "
+                "Return calibrated swing trading probabilities p_buy, p_hold, p_sell "
                 "(non-negative, summing to 1.0), setup_score (1 to 5), and "
-                "p_breakout_holds (0 to 1) for the next 5-10 NEPSE trading sessions."
+                "p_breakout_holds (0 to 1) for the next 5-10 NEPSE trading sessions. "
+                "Explicitly penalize bull traps, wash-trade broker concentration, "
+                "pump exhaustion, and repeated past failure patterns."
             ),
         }
         body = json.dumps(
@@ -497,6 +505,9 @@ class NepseDecisionEngine:
         psychology: Optional[Dict[str, Any]] = None,
         headlines: Optional[List[str]] = None,
         use_ollama: bool = False,
+        fundamentals: Optional[Dict[str, Any]] = None,
+        floorsheet: Optional[Dict[str, Any]] = None,
+        recent_lessons: Optional[List[str]] = None,
     ) -> DecisionPacket:
         if df is None or df.empty:
             empty_action = ChoiceResult.from_probabilities({"BUY": 0.0, "HOLD": 1.0, "SELL": 0.0})
@@ -529,9 +540,31 @@ class NepseDecisionEngine:
             probs = stat_probs
 
         ollama_rationale: Optional[str] = None
+        # Step 5: Trap, wash-trade manipulation & valuation-stretch penalty
+        from .postmortem_engine import compute_trap_signals
+        traps = compute_trap_signals(features, floorsheet=floorsheet, fundamentals=fundamentals)
+        trap_risk = traps["trap_risk_score"]
+        if risk_gate.passed and trap_risk >= 0.40:
+            penalty = min(0.22, (trap_risk - 0.30) * 0.35)
+            cut = min(probs["BUY"], penalty)
+            probs = _normalize_probs(
+                {
+                    "BUY": max(0.0, probs["BUY"] - cut),
+                    "HOLD": probs["HOLD"] + cut * 0.65,
+                    "SELL": probs["SELL"] + cut * 0.35,
+                }
+            )
+
         # Optional local Ollama blend (e.g., qwen3.5:8b) on selected ticker
         if use_ollama and self.ollama_judge is not None and risk_gate.passed:
-            llm_out = self.ollama_judge.judge(symbol, features, headlines=headlines)
+            llm_out = self.ollama_judge.judge(
+                symbol,
+                features,
+                headlines=headlines,
+                fundamentals=fundamentals,
+                floorsheet=floorsheet,
+                recent_lessons=recent_lessons,
+            )
             if llm_out:
                 llm_probs = _normalize_probs(
                     {
@@ -571,6 +604,11 @@ class NepseDecisionEngine:
         )
         setup_quality = self._compute_setup_score(action, risk_gate, features)
         nouls = self._compute_nouls(features, action)
+        nouls["trap_or_manipulation_risk"] = NoulResult.create(
+            "Are chart traps, wash-trade broker cornering, or valuation stretch present?",
+            trap_risk,
+            threshold=0.45,
+        )
 
         return DecisionPacket(
             symbol=symbol,

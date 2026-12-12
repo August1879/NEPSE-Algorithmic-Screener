@@ -456,15 +456,32 @@ def train_and_save_from_db(
     horizon_days: int = 5,
     up_threshold: float = 0.035,
     down_threshold: float = -0.035,
+    enforce_champion_gate: bool = True,
+    max_brier_regression: float = 0.002,
 ) -> CalibratedNepseModel:
-    """Builds balanced close-to-close dataset from SQLite, walk-forward trains, and saves JSON weights."""
+    """
+    Builds balanced close-to-close dataset from SQLite, walk-forward trains,
+    and applies a champion/challenger guardrail so a worse challenger never
+    overwrites a better deployed model.
+    """
     ds = build_triple_barrier_dataset(
         db_path=db_path,
         horizon=horizon_days,
         up_pct=abs(up_threshold) * 100.0,
         down_pct=abs(down_threshold) * 100.0,
     )
-    model = CalibratedNepseModel()
-    model.fit_walk_forward(ds)
-    model.save(out_path)
-    return model
+    challenger = CalibratedNepseModel()
+    challenger.fit_walk_forward(ds)
+
+    champion = CalibratedNepseModel.load(out_path) if enforce_champion_gate else None
+    if champion is not None and "test_brier" in champion.metrics:
+        champ_brier = float(champion.metrics["test_brier"])
+        chall_brier = float(challenger.metrics.get("test_brier", 1.0))
+        if chall_brier > champ_brier + max_brier_regression:
+            champion.metrics["champion_kept"] = True
+            champion.metrics["rejected_challenger_brier"] = chall_brier
+            return champion
+
+    challenger.metrics["champion_kept"] = False
+    challenger.save(out_path)
+    return challenger
