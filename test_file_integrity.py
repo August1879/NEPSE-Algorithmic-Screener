@@ -155,14 +155,14 @@ def run_integrity_suite():
         sys.path.insert(0, str(base_dir))
         import config
         days = getattr(config, 'ACTIVE_TRADING_DAYS', [])
-        sunday_active = 6 in days
-        thursday_active = 3 in days
-        friday_inactive = 4 not in days
+        monday_active = 0 in days
+        friday_active = 4 in days
+        sunday_inactive = 6 not in days
         saturday_inactive = 5 not in days
 
-        reporter.assert_true(sunday_active, 'Active Trading Days includes Sunday (Day 6)', f'Current days: {days}')
-        reporter.assert_true(thursday_active, 'Active Trading Days includes Thursday (Day 3)', f'Current days: {days}')
-        reporter.assert_true(friday_inactive and saturday_inactive, 'Friday (Day 4) and Saturday (Day 5) designated as weekend', f'Current days: {days}')
+        reporter.assert_true(monday_active, 'Active Trading Days includes Monday (Day 0)', f'Current days: {days}')
+        reporter.assert_true(friday_active, 'Active Trading Days includes Friday (Day 4)', f'Current days: {days}')
+        reporter.assert_true(saturday_inactive and sunday_inactive, 'Saturday (Day 5) and Sunday (Day 6) designated as weekend', f'Current days: {days}')
         reporter.assert_true("NEPSE" in getattr(config, 'DEFAULT_WATCHLIST', []), 'DEFAULT_WATCHLIST includes NEPSE benchmark index')
     except Exception as e:
         reporter.assert_true(False, 'Failed to inspect config.py', str(e))
@@ -171,13 +171,17 @@ def run_integrity_suite():
         from model.ingestion import NepseMarketCalendar
         cal = NepseMarketCalendar()
         npt_tz = timezone(timedelta(hours=5, minutes=45))
-        test_sunday = datetime(2026, 9, 27, 12, 0, 0, tzinfo=npt_tz)
-        is_sun_trading = cal.is_trading_day(test_sunday)
-        reporter.assert_true(is_sun_trading, 'NepseMarketCalendar recognizes Sunday as valid trading day')
+        test_friday = datetime(2026, 9, 25, 12, 0, 0, tzinfo=npt_tz)
+        is_fri_trading = cal.is_trading_day(test_friday)
+        reporter.assert_true(is_fri_trading, 'NepseMarketCalendar recognizes Friday as valid trading day')
 
         test_sat = datetime(2026, 9, 26, 12, 0, 0, tzinfo=npt_tz)
         is_sat_trading = cal.is_trading_day(test_sat)
         reporter.assert_true(not is_sat_trading, 'NepseMarketCalendar recognizes Saturday as non-trading weekend')
+
+            test_sunday = datetime(2026, 9, 27, 12, 0, 0, tzinfo=npt_tz)
+            is_sun_trading = cal.is_trading_day(test_sunday)
+            reporter.assert_true(not is_sun_trading, 'NepseMarketCalendar recognizes Sunday as non-trading weekend')
     except Exception as e:
         reporter.assert_true(False, 'NepseMarketCalendar evaluation failed', str(e))
 
@@ -238,7 +242,7 @@ def run_integrity_suite():
         auto_scraper = base_dir / '.github' / 'workflows' / 'nepse_auto_scraper.yml'
         if auto_scraper.exists():
             content = auto_scraper.read_text(encoding='utf-8')
-            reporter.assert_true('0-4' in content, 'nepse_auto_scraper.yml includes Sunday (0-4) cron schedules')
+            reporter.assert_true('1-5' in content, 'nepse_auto_scraper.yml includes Monday-Friday (1-5) cron schedules')
             reporter.assert_true('workflow_dispatch:' in content, 'nepse_auto_scraper.yml supports manual trigger')
 
         build_exe = base_dir / '.github' / 'workflows' / 'build_windows_exe.yml'
