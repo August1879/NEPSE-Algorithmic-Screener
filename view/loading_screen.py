@@ -48,7 +48,7 @@ TRADING_TIPS: List[Tuple[str, str, str]] = [
     (
         "NEPSE TIMING",
         "Market Hours & Liquidity Windows",
-        "NEPSE operates Sunday-Thursday 11:00 AM to 3:00 PM NPT. Institutional volume clusters between 11:15 AM - 1:00 PM; avoid chasing illiquid opening ticks."
+        "NEPSE operates Monday-Friday 11:00 AM to 3:00 PM NPT. Institutional volume clusters between 11:15 AM - 1:00 PM; avoid chasing illiquid opening ticks."
     ),
     (
         "PSYCHOLOGY & DISCIPLINE",
@@ -167,7 +167,7 @@ class GameLoadingWindow(QWidget):
         self.progress_bar.setTextVisible(False)
         card_layout.addWidget(self.progress_bar)
         footer_layout = QHBoxLayout()
-        footer_npt = QLabel("NPT Timezone: UTC+5:45 | Market Window: Sun-Thu 11:00-15:00")
+        footer_npt = QLabel("NPT Timezone: UTC+5:45 | Market Window: Mon-Fri 11:00-15:00")
         footer_npt.setStyleSheet("color: #6e7681; font-size: 10px;")
         footer_ver = QLabel("High-Performance Desktop Release")
         footer_ver.setStyleSheet("color: #6e7681; font-size: 10px;")
