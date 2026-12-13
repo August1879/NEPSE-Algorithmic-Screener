@@ -179,9 +179,9 @@ def run_integrity_suite():
         is_sat_trading = cal.is_trading_day(test_sat)
         reporter.assert_true(not is_sat_trading, 'NepseMarketCalendar recognizes Saturday as non-trading weekend')
 
-            test_sunday = datetime(2026, 9, 27, 12, 0, 0, tzinfo=npt_tz)
-            is_sun_trading = cal.is_trading_day(test_sunday)
-            reporter.assert_true(not is_sun_trading, 'NepseMarketCalendar recognizes Sunday as non-trading weekend')
+        test_sunday = datetime(2026, 9, 27, 12, 0, 0, tzinfo=npt_tz)
+        is_sun_trading = cal.is_trading_day(test_sunday)
+        reporter.assert_true(not is_sun_trading, 'NepseMarketCalendar recognizes Sunday as non-trading weekend')
     except Exception as e:
         reporter.assert_true(False, 'NepseMarketCalendar evaluation failed', str(e))
 
