@@ -2,7 +2,7 @@ name: NEPSE Live 1-Minute Market Session
 
 on:
   schedule:
-    - cron: "15 5 * * 0-4"
+    - cron: "15 5 * * 1-5"
   workflow_dispatch:
 
 jobs:
