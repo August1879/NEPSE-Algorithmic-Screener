@@ -250,7 +250,7 @@ class NepseDataIngestion:
         np.random.seed(abs(hash(symbol)) % (2**31 - 1))
         end_date = pd.Timestamp.now().normalize()
         all_dates = pd.date_range(end=end_date, periods=n_days * 2, freq="D")
-        trading_dates = [d for d in all_dates if d.weekday() not in (4, 5)][-n_days:]
+        trading_dates = [d for d in all_dates if d.weekday() not in (5, 6)][-n_days:]
 
         prices = [base_price]
         volumes = []
@@ -401,7 +401,7 @@ class NepseMarketCalendar:
 
         if not self.is_trading_day(now):
             day_name = now.strftime("%A")
-            return False, f"Non-trading day ({day_name}). Trading occurs Sunday-Thursday."
+            return False, f"Non-trading day ({day_name}). Trading occurs Monday-Friday."
 
         is_hol, hol_name = self.is_public_holiday(now)
         if is_hol:
