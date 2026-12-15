@@ -159,6 +159,12 @@ class NepseMarketScheduler(QThread):
                 self.holiday_or_closed.emit(status_msg)
                 logger.info(status_msg)
                 if getattr(self, "_stop_when_closed", False):
+                    if self.calendar.is_trading_day(now_npt) and not self.calendar.is_after_market_close(now_npt):
+                        wait_secs = max(5.0, (next_trigger - now_npt).total_seconds())
+                        if wait_secs <= 7200:
+                            logger.info(f"Pre-open buffer active: waiting {int(wait_secs)}s until 11:00 AM NPT market open...")
+                            time.sleep(min(wait_secs, 30.0))
+                            continue
                     self._running = False
                     break
 
@@ -206,6 +212,9 @@ class NepseMarketScheduler(QThread):
             # Sleep until next day 11:00 AM
             next_session = self.calendar.get_next_11am_trigger_datetime()
             logger.info(f"Session finished. Next 11:00 AM check at: {next_session}")
+            if getattr(self, "_stop_when_closed", False):
+                self._running = False
+                break
             time.sleep(60)
 
         logger.info("NEPSE Market Scheduler stopped.")
