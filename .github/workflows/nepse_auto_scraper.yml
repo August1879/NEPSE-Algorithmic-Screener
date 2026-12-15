@@ -2,13 +2,22 @@ name: NEPSE Live 1-Minute Market Session
 
 on:
   schedule:
-    - cron: "15 5 * * 1-5"
+    # Off-peak pre-open buffer (10:02 AM NPT / 04:17 UTC) so cron jitter lands before 11:00 AM open
+    - cron: "17 4 * * 1-5"
+    # Backup live-session trigger (11:08 AM NPT / 05:23 UTC) if pre-open cron is dropped
+    - cron: "23 5 * * 1-5"
+    # Post-close EOD safety trigger (3:22 PM NPT / 09:37 UTC) for floorsheet, post-mortem & ML retrain
+    - cron: "37 9 * * 1-5"
   workflow_dispatch:
+
+concurrency:
+  group: nepse-live-market-session
+  cancel-in-progress: false
 
 jobs:
   live-market-session:
     runs-on: ubuntu-latest
-    timeout-minutes: 270
+    timeout-minutes: 330
     permissions:
       contents: write
 
