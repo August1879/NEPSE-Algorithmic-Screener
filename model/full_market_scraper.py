@@ -152,7 +152,7 @@ class FullMarketScraper:
         return pd.DataFrame()
 
     def generate_full_universe_snapshot(self) -> pd.DataFrame:
-        today_str = self.calendar.now_npt().strftime("%Y-%m-%d")
+        today_str = self.calendar.get_effective_trading_date()
         records = []
 
         np.random.seed(int(self.calendar.now_npt().timestamp()) % 100000)
