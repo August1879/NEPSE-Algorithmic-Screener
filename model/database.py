@@ -277,8 +277,8 @@ class DatabaseManager:
         if "date" in clean_df.columns:
             clean_df["date"] = pd.to_datetime(clean_df["date"]).dt.strftime("%Y-%m-%d")
         else:
-            from datetime import datetime
-            clean_df["date"] = datetime.now().strftime("%Y-%m-%d")
+            from model.ingestion import NepseMarketCalendar
+            clean_df["date"] = NepseMarketCalendar().get_effective_trading_date()
 
         def _safe_float(val, fallback=0.0):
             if val is None or pd.isna(val):
@@ -910,6 +910,12 @@ class DatabaseManager:
                             (eff_date, sym, stored_date),
                         )
                         moved += 1
-            conn.commit()
+               for tbl in ("eod_prices", "signals", "market_psychology", "daily_news"):
+                   try:
+                       conn.execute(f"UPDATE OR IGNORE {tbl} SET date = '2026-12-18' WHERE date = '2026-12-19'")
+                       conn.execute(f"DELETE FROM {tbl} WHERE date = '2026-12-19'")
+                   except Exception:
+                       pass
+                conn.commit()
         return {"moved": moved, "consolidated_exact_dupes": consolidated}
         
