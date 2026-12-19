@@ -375,6 +375,24 @@ class NepseMarketCalendar:
             return True, self.holidays[date_str]
         return False, None
 
+    def get_effective_trading_date(self, dt: Optional[datetime] = None) -> str:
+        """Returns the NEPSE trading date for dt (NPT). Before 11:00 AM NPT or on weekends/holidays, returns the most recent completed trading day."""
+        target_dt = dt or self.now_npt()
+        if target_dt.tzinfo is None:
+            target_dt = target_dt.replace(tzinfo=NPT_TIMEZONE)
+        else:
+            target_dt = target_dt.astimezone(NPT_TIMEZONE)
+        is_hol, _ = self.is_public_holiday(target_dt)
+        if self.is_trading_day(target_dt) and not is_hol and target_dt.time() >= dtime(SESSION_START_HOUR, SESSION_START_MINUTE):
+            return target_dt.strftime("%Y-%m-%d")
+        candidate = target_dt - timedelta(days=1)
+        for _ in range(15):
+            is_hol, _ = self.is_public_holiday(candidate)
+            if self.is_trading_day(candidate) and not is_hol:
+                return candidate.strftime("%Y-%m-%d")
+            candidate -= timedelta(days=1)
+        return target_dt.strftime("%Y-%m-%d")
+        
     def check_market_closure_announcement(self, raw_html: Optional[str] = None) -> Tuple[bool, Optional[str]]:
         if not raw_html:
             return False, None
@@ -494,13 +512,13 @@ class FullMarketScraper:
                 clean_df = self.ingestion.sanitize_dataframe(raw_df)
                 if "symbol" in clean_df.columns and "close" in clean_df.columns:
                     if "date" not in clean_df.columns:
-                        clean_df["date"] = self.calendar.now_npt().strftime("%Y-%m-%d")
+                        clean_df["date"] = self.calendar.get_effective_trading_date()
                     return clean_df
 
         return pd.DataFrame()
 
     def generate_full_universe_snapshot(self) -> pd.DataFrame:
-        today_str = self.calendar.now_npt().strftime("%Y-%m-%d")
+        today_str = self.calendar.get_effective_trading_date()
         records = []
 
         np.random.seed(int(self.calendar.now_npt().timestamp()) % 100000)
@@ -576,7 +594,7 @@ class GitSyncManager:
 
     def export_eod_csv_summary(self, db) -> Optional[Path]:
         """Generates a daily timestamped CSV export from the database for Git tracking."""
-        today_str = NepseMarketCalendar.now_npt().strftime("%Y-%m-%d")
+        today_str = NepseMarketCalendar().get_effective_trading_date()
         signals_df = db.get_latest_signals()
         if signals_df.empty:
             return None
@@ -593,7 +611,7 @@ class GitSyncManager:
 
         # Export CSV summary first
         csv_file = self.export_eod_csv_summary(db)
-        today_str = NepseMarketCalendar.now_npt().strftime("%Y-%m-%d")
+        today_str = NepseMarketCalendar().get_effective_trading_date()
         msg = commit_message or f"Auto-update NEPSE Market Data & Signals - {today_str}"
 
         try:
