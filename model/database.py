@@ -875,3 +875,41 @@ class DatabaseManager:
                     (int(limit),),
                 ).fetchall()
             return [dict(r) for r in rows]
+    def realign_trading_dates(self) -> Dict[str, int]:
+        """Re-maps misaligned floorsheet_summary dates (e.g. overnight post-midnight runs) to their actual NEPSE trading date without deleting unique data."""
+        from datetime import datetime as _dt, timezone as _tz
+        from model.ingestion import NepseMarketCalendar
+        cal = NepseMarketCalendar()
+        moved = 0
+        consolidated = 0
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT symbol, date, created_at FROM floorsheet_summary").fetchall()
+            for r in rows:
+                sym, stored_date, created_at = r["symbol"], r["date"], r["created_at"]
+                if not created_at:
+                    continue
+                try:
+                    dt_utc = _dt.strptime(str(created_at)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=_tz.utc)
+                except Exception:
+                    continue
+                eff_date = cal.get_effective_trading_date(dt_utc)
+                if eff_date != stored_date:
+                    exists = conn.execute(
+                        "SELECT 1 FROM floorsheet_summary WHERE symbol = ? AND date = ?",
+                        (sym, eff_date),
+                    ).fetchone()
+                    if exists:
+                        conn.execute(
+                            "DELETE FROM floorsheet_summary WHERE symbol = ? AND date = ?",
+                            (sym, stored_date),
+                        )
+                        consolidated += 1
+                    else:
+                        conn.execute(
+                            "UPDATE floorsheet_summary SET date = ? WHERE symbol = ? AND date = ?",
+                            (eff_date, sym, stored_date),
+                        )
+                        moved += 1
+            conn.commit()
+        return {"moved": moved, "consolidated_exact_dupes": consolidated}
+        
