@@ -28,8 +28,12 @@ DEFAULT_HEADERS = {
 
 
 def _now_npt_date() -> str:
-    npt_tz = timezone(timedelta(hours=5, minutes=45))
-    return datetime.now(npt_tz).strftime("%Y-%m-%d")
+    try:
+        from model.ingestion import NepseMarketCalendar
+        return NepseMarketCalendar().get_effective_trading_date()
+    except Exception:
+        npt_tz = timezone(timedelta(hours=5, minutes=45))
+        return datetime.now(npt_tz).strftime("%Y-%m-%d")
 
 
 def _parse_float(val: Any) -> Optional[float]:
