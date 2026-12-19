@@ -4,8 +4,6 @@ on:
   schedule:
     # Off-peak pre-open buffer (10:02 AM NPT / 04:17 UTC) so cron jitter lands before 11:00 AM open
     - cron: "17 4 * * 1-5"
-    # Backup live-session trigger (11:08 AM NPT / 05:23 UTC) if pre-open cron is dropped
-    - cron: "23 5 * * 1-5"
     # Post-close EOD safety trigger (3:22 PM NPT / 09:37 UTC) for floorsheet, post-mortem & ML retrain
     - cron: "37 9 * * 1-5"
   workflow_dispatch:
@@ -45,8 +43,25 @@ jobs:
       - name: Scrape Floorsheet & Run Swing Post-Mortem Autopsy
         if: always()
         run: |
-          python -c "from controller.controller import AppController; c = AppController(); print(c.sync_floorsheet_and_fundamentals()); print(c.run_swing_postmortem())" || echo "Warning: Floorsheet/post-mortem skipped (non-fatal)"
-
+          python - << 'EOF' || echo "Warning: Floorsheet/post-mortem skipped (non-fatal)"
+          from controller.controller import AppController
+          from model.ingestion import NepseMarketCalendar
+          c = AppController()
+          print("Realign:", c.db.realign_trading_dates())
+          eff_date = NepseMarketCalendar().get_effective_trading_date()
+          force = "${{ github.event_name }}" == "workflow_dispatch"
+          with c.db._get_connection() as conn:
+              has_eod = conn.execute("SELECT 1 FROM eod_prices WHERE date = ? LIMIT 1", (eff_date,)).fetchone()
+              has_fls = conn.execute("SELECT 1 FROM floorsheet_summary WHERE date = ? LIMIT 1", (eff_date,)).fetchone()
+          if force or not (has_eod and has_fls):
+              print("sync_all_nepse_stocks:", c.sync_all_nepse_stocks())
+              print("sync_daily_market_psychology:", c.sync_daily_market_psychology())
+              print("sync_daily_news:", c.sync_daily_news())
+              print("sync_floorsheet_and_fundamentals:", c.sync_floorsheet_and_fundamentals())
+              print("run_swing_postmortem:", c.run_swing_postmortem())
+          else:
+              print(f"Already synced eod_prices and floorsheet_summary for {eff_date}; skipping.")
+          EOF
       - name: Retrain Walk-Forward Calibrated NEPSE Probability Model
         if: always()
         run: |
