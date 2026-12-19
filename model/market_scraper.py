@@ -79,7 +79,7 @@ class NepseNewsScraper:
                     soup = BeautifulSoup(html, "html.parser")
                     
                     news_cards = soup.select(".featured-news-list, .news-list, .blog-post")
-                    today_str = self._now_npt().strftime("%Y-%m-%d")
+                    from model.ingestion import NepseMarketCalendar; today_str = NepseMarketCalendar().get_effective_trading_date()
                     now_str = self._now_npt().strftime("%Y-%m-%d %H:%M:%S")
 
                     for card in news_cards:
@@ -124,7 +124,7 @@ class NepseNewsScraper:
                     soup = BeautifulSoup(html, "html.parser")
                     
                     media_bodies = soup.select(".media-body")
-                    today_str = self._now_npt().strftime("%Y-%m-%d")
+                    from model.ingestion import NepseMarketCalendar; today_str = NepseMarketCalendar().get_effective_trading_date()
                     now_str = self._now_npt().strftime("%Y-%m-%d %H:%M:%S")
 
                     for item in media_bodies:
@@ -166,7 +166,7 @@ class NepseNewsScraper:
 
         if not all_articles:
             # Baseline announcements when portals are restricted or offline
-            today_str = self._now_npt().strftime("%Y-%m-%d")
+            from model.ingestion import NepseMarketCalendar; today_str = NepseMarketCalendar().get_effective_trading_date()
             now_str = self._now_npt().strftime("%Y-%m-%d %H:%M:%S")
             all_articles = [
                 {
