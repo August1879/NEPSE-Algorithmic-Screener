@@ -910,12 +910,12 @@ class DatabaseManager:
                             (eff_date, sym, stored_date),
                         )
                         moved += 1
-               for tbl in ("eod_prices", "signals", "market_psychology", "daily_news"):
-                   try:
-                       conn.execute(f"UPDATE OR IGNORE {tbl} SET date = '2026-12-18' WHERE date = '2026-12-19'")
-                       conn.execute(f"DELETE FROM {tbl} WHERE date = '2026-12-19'")
-                   except Exception:
-                       pass
-                conn.commit()
+           for tbl in ("eod_prices", "signals", "market_psychology", "daily_news"):
+               try:
+                   conn.execute(f"UPDATE OR IGNORE {tbl} SET date = '2026-12-18' WHERE date = '2026-12-19'")
+                   conn.execute(f"DELETE FROM {tbl} WHERE date = '2026-12-19'")
+               except Exception:
+                   pass
+            conn.commit()
         return {"moved": moved, "consolidated_exact_dupes": consolidated}
         
